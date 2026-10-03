@@ -159,7 +159,14 @@ const SearchSchema = z.object({
 // Every tool here only touches the local artifact service.
 const LOCAL = { openWorldHint: false } as const;
 
-export function createMcpServer(opts: { fetchApi: Fetch; cwd?: string; project?: string; fallbackAgent?: string }): McpServer {
+export function createMcpServer(opts: {
+  fetchApi: Fetch;
+  cwd?: string;
+  project?: string;
+  /** Cockpit session id (COCKPIT_SESSION), stored with each published version. */
+  session?: string;
+  fallbackAgent?: string;
+}): McpServer {
   const { fetchApi } = opts;
   const server = new McpServer({ name: "web-artefacts", version: VERSION }, { instructions: SERVER_INSTRUCTIONS });
   // 2026-07-28 connections carry the client's identity per request; 2025-era
@@ -242,7 +249,7 @@ export function createMcpServer(opts: { fetchApi: Fetch; cwd?: string; project?:
       const res = await api<z.infer<typeof PublishedSchema> & { unchanged?: boolean }>(
         fetchApi,
         id ? `/api/artifacts/${encodeURIComponent(id)}/versions` : "/api/artifacts",
-        { method: "POST", body: JSON.stringify({ html: content, title, agent: agentName(ctx), project: opts.project }) },
+        { method: "POST", body: JSON.stringify({ html: content, title, agent: agentName(ctx), project: opts.project, session: opts.session }) },
       );
       const warnings = await checking;
       const next_step = res.unchanged

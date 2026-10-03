@@ -28,10 +28,13 @@ export function runStdio(cfg: Config): void {
   const baseUrl = serviceUrl(cfg);
   const cwd = process.cwd();
   const project = projectName(cwd);
+  // Set by the agent cockpit in every session it runs; artifacts remember it.
+  const session = process.env.COCKPIT_SESSION || undefined;
   serveStdio(() =>
     createMcpServer({
       cwd,
       project,
+      session,
       fetchApi: async (path, init) => {
         await ensureService(cfg);
         return fetch(`${baseUrl}${path}`, init);

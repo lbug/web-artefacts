@@ -35,18 +35,32 @@ export const RAW_CSP = [
   "base-uri 'none'",
 ].join("; ");
 
+/** CSP frame-ancestors: who may embed a page, besides the viewer itself where noted. */
+export function frameAncestors(cfg: Config, own: string[] = []): string {
+  const all = [...own, ...cfg.frameAncestors];
+  return `frame-ancestors ${all.length ? all.join(" ") : "'none'"}`;
+}
+
 // --- Change notifications (SSE for viewers, long-poll for agents) ----------
 
 export type ChangeEvent =
+  | { type: "created" }
   | { type: "version"; version: number }
   | { type: "comment"; commentId: number }
   | { type: "resolved" }
   | { type: "listening"; listening: boolean }
   | { type: "errors"; version: number };
 type Listener = (e: ChangeEvent) => void;
+type AnyListener = (id: string, e: ChangeEvent) => void;
 
 export class Bus {
   private listeners = new Map<string, Set<Listener>>();
+  private anyListeners = new Set<AnyListener>();
+  /** Listens to events of all artifacts (the global event stream). */
+  onAny(fn: AnyListener): () => void {
+    this.anyListeners.add(fn);
+    return () => void this.anyListeners.delete(fn);
+  }
   on(id: string, fn: Listener): () => void {
     let set = this.listeners.get(id);
     if (!set) this.listeners.set(id, (set = new Set()));
@@ -58,6 +72,7 @@ export class Bus {
   }
   emit(id: string, e: ChangeEvent) {
     for (const fn of this.listeners.get(id) ?? []) fn(e);
+    for (const fn of this.anyListeners) fn(id, e);
   }
 
   // How many agents currently long-poll for comments, per artifact. Viewers
@@ -166,7 +181,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
         "style-src 'self'",
         "base-uri 'none'",
         "form-action 'none'",
-        "frame-ancestors 'none'",
+        frameAncestors(cfg),
       ].join("; "),
     );
     c.header("Referrer-Policy", "no-referrer");
@@ -204,7 +219,11 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
   // `project` limits the list to one project, `limit` to the most recently updated artifacts.
   app.get("/api/artifacts", async (c) => {
     const limit = Number(c.req.query("limit"));
-    const list = await store.list({ project: c.req.query("project"), limit: Number.isInteger(limit) && limit > 0 ? limit : undefined });
+    const list = await store.list({
+      project: c.req.query("project"),
+      session: c.req.query("session"),
+      limit: Number.isInteger(limit) && limit > 0 ? limit : undefined,
+    });
     return c.json(list.map((a) => ({ ...withUrls(a), raw_url: `${rawOrigin(cfg)}/raw/${a.id}/${a.latest_version}` })));
   });
 
@@ -222,10 +241,12 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
     title: optString(body.title),
     agent: optString(body.agent, 80),
     project: optString(body.project, 120),
+    session: optString(body.session, 64),
   });
 
   app.post("/api/artifacts", async (c) => {
     const res = await store.publish(publishInput(await jsonBody(c)));
+    bus.emit(res.id, { type: "created" });
     return c.json(withUrls(res), 201);
   });
 
@@ -406,6 +427,46 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
     });
   });
 
+  // Events of all artifacts, for tools that show artifacts next to their
+  // agents (e.g. a terminal cockpit). Each event carries the artifact's
+  // current state; `listening` says whether an agent waits for comments.
+  app.get("/api/events", (c) =>
+    streamSSE(c, async (stream) => {
+      const queue: { id: string; e: ChangeEvent }[] = [];
+      let wake: (() => void) | null = null;
+      const off = bus.onAny((id, e) => {
+        queue.push({ id, e });
+        wake?.();
+      });
+      stream.onAbort(() => {
+        off();
+        wake?.();
+      });
+      await stream.writeSSE({ event: "hello", data: JSON.stringify({ version: VERSION }) });
+      while (!stream.aborted) {
+        const next = queue.shift();
+        if (next) {
+          const artifact = await store.get(next.id).catch(() => null);
+          if (artifact) {
+            const data = { ...next.e, artifact: { ...withUrls(artifact), listening: bus.isListening(next.id) } };
+            await stream.writeSSE({ event: next.e.type, data: JSON.stringify(data) });
+          }
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 25_000);
+          wake = () => {
+            clearTimeout(t);
+            resolve();
+          };
+        });
+        wake = null;
+        if (queue.length === 0 && !stream.aborted) await stream.writeSSE({ event: "ping", data: "{}" });
+      }
+      off();
+    }),
+  );
+
   // MCP over Streamable HTTP for agents that prefer a URL over spawning a
   // process. Serves protocol 2026-07-28 and falls back to stateless 2025-era
   // serving for older clients. Host/Origin are validated by the guard above;
@@ -460,7 +521,9 @@ export function createRawApp(cfg: Config, store: Store) {
     const { html } = await store.html(paramId(c), paramVersion(c));
     return c.body(withFrameScript(html), 200, {
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": `${csp}; frame-ancestors ${viewerOrigin(cfg)} http://localhost:${cfg.viewerPort}`,
+      // Every ancestor in the chain must be allowed: the viewer, and whoever
+      // embeds the viewer.
+      "Content-Security-Policy": `${csp}; ${frameAncestors(cfg, [viewerOrigin(cfg), `http://localhost:${cfg.viewerPort}`])}`,
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
       // Versions are immutable.

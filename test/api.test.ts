@@ -4,15 +4,15 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus, createRawApp, createViewerApp } from "../src/app.ts";
-import type { Config } from "../src/config.ts";
+import { parseOrigins, type Config } from "../src/config.ts";
 import { fileBlobs, openSql } from "../src/storage-node.ts";
 import { Store } from "../src/store.ts";
 
 const FRAME_TAG = '<script src="/_wa/frame.js"></script>';
 
-function setup() {
+function setup(overrides: Partial<Config> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "artefacts-test-"));
-  const cfg: Config = { host: "127.0.0.1", viewerPort: 4400, rawPort: 4401, dataDir };
+  const cfg: Config = { host: "127.0.0.1", viewerPort: 4400, rawPort: 4401, dataDir, frameAncestors: [], ...overrides };
   const store = new Store(openSql(dataDir), fileBlobs(dataDir));
   const bus = new Bus();
   const viewer = createViewerApp(cfg, store, bus);
@@ -398,7 +398,7 @@ test("migrations are versioned and idempotent", async () => {
   const { cfg } = setup();
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(cfg.dataDir, "artifacts.db"));
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 4);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
   db.close();
   openSql(cfg.dataDir); // reopening must not fail or re-run migrations
 });
@@ -422,4 +422,70 @@ test("version comparison", async () => {
   assert.ok(compareVersions("0.1.0", "0.1.0") === 0);
   assert.ok(compareVersions("0.1.0", "0.10.0") < 0);
   assert.ok(compareVersions("0", "0.1.0") < 0);
+});
+
+test("versions remember the cockpit session; the list filters by it", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "a", title: "A", session: "s1" } })).json();
+  await call("/api/artifacts", { method: "POST", json: { html: "b", title: "B" } });
+  await call(`/api/artifacts/${a.id}/versions`, { method: "POST", json: { html: "a2", session: "s2" } });
+
+  const meta = await (await call(`/api/artifacts/${a.id}`)).json();
+  assert.equal(meta.latest_session, "s2");
+  const ids = async (q: string) => (await (await call(`/api/artifacts${q}`)).json()).map((x: { id: string }) => x.id);
+  assert.deepEqual(await ids("?session=s1"), [a.id]);
+  assert.deepEqual(await ids("?session=s2"), [a.id]);
+  assert.deepEqual(await ids("?session=nope"), []);
+  assert.equal((await ids("")).length, 2);
+});
+
+test("global event stream reports new artifacts, versions, comments and waiting agents", async () => {
+  const { call } = setup();
+  const ac = new AbortController();
+  const res = await call("/api/events", { signal: ac.signal });
+  assert.equal(res.headers.get("content-type"), "text/event-stream");
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const readUntil = async (needle: string) => {
+    while (!buf.includes(needle)) buf += decoder.decode((await reader.read()).value);
+  };
+  await readUntil("event: hello");
+
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T", session: "s9" } })).json();
+  await readUntil("event: created");
+  assert.match(buf, new RegExp(`"id":"${a.id}"`));
+  assert.match(buf, /"latest_session":"s9"/);
+  assert.match(buf, /"url":"http:\/\/127\.0\.0\.1:4400\/a\//);
+
+  const poll = call(`/api/artifacts/${a.id}/comments?wait=5`);
+  await readUntil("event: listening");
+  assert.match(buf, /"listening":true/);
+  await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "looks good" } });
+  await readUntil("event: comment");
+  await poll;
+  ac.abort();
+  await reader.cancel().catch(() => {});
+});
+
+test("frame ancestors: nobody by default, configured origins for viewer and raw pages", async () => {
+  const closed = setup();
+  assert.match((await closed.call("/a/abcdef")).headers.get("content-security-policy")!, /frame-ancestors 'none'/);
+
+  const { call, raw } = setup({ frameAncestors: ["http://127.0.0.1:7317"] });
+  assert.match((await call("/a/abcdef")).headers.get("content-security-policy")!, /frame-ancestors http:\/\/127\.0\.0\.1:7317/);
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "<p>x</p>", title: "T" } })).json();
+  const rawCsp = (await raw.request(`http://127.0.0.1:4401/raw/${a.id}/1`, { headers: { host: "127.0.0.1:4401" } })).headers.get(
+    "content-security-policy",
+  )!;
+  assert.match(rawCsp, /frame-ancestors http:\/\/127\.0\.0\.1:4400 http:\/\/localhost:4400 http:\/\/127\.0\.0\.1:7317/);
+});
+
+test("frame ancestor origins are validated", () => {
+  assert.deepEqual(parseOrigins("http://127.0.0.1:7317, http://localhost:7317 'self' javascript:x https://[::1]:9"), [
+    "http://127.0.0.1:7317",
+    "http://localhost:7317",
+    "https://[::1]:9",
+  ]);
+  assert.deepEqual(parseOrigins(undefined), []);
 });

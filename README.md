@@ -77,7 +77,15 @@ npx web-artefacts stop       # stop the service
 npx web-artefacts serve      # run the service in the foreground (e.g. under systemd)
 ```
 
-Data lives in `~/.local/share/web-artefacts` (SQLite plus HTML files). Settings via environment variables: `ARTIFACTS_PORT` (4400), `ARTIFACTS_RAW_PORT` (port + 1), `ARTIFACTS_DATA_DIR`, `ARTIFACTS_AUTOSTART=0`.
+Data lives in `~/.local/share/web-artefacts` (SQLite plus HTML files). Settings via environment variables: `ARTIFACTS_PORT` (4400), `ARTIFACTS_RAW_PORT` (port + 1), `ARTIFACTS_DATA_DIR`, `ARTIFACTS_AUTOSTART=0`, `ARTIFACTS_FRAME_ANCESTORS` (origins that may embed the viewer, e.g. `http://127.0.0.1:7317`; default: none).
+
+### Showing artifacts next to their agent
+
+For tools that show sessions of agents, e.g. a terminal cockpit:
+
+- When the agent runs with `COCKPIT_SESSION` in its environment, the stdio MCP server stores it with every version it publishes (`latest_session`). `GET /api/artifacts?session=<id>` lists the artifacts a session worked on.
+- `GET /api/events` is a server-sent event stream for all artifacts: `created`, `version`, `comment`, `resolved`, `listening` (an agent starts or stops waiting for comments) and `errors`. Each event carries the artifact's current state, including `latest_session`, `url` and `listening`.
+- `ARTIFACTS_FRAME_ANCESTORS` lets such a tool embed the viewer page in an iframe.
 
 If the viewer should be reachable right after a reboot, before any agent starts it, run `web-artefacts serve` as a service. A systemd example is in `deploy/web-artefacts.service`.
 

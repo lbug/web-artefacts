@@ -14,6 +14,8 @@ const env = {
   ...(process.env as Record<string, string>),
   ARTIFACTS_PORT: String(port),
   ARTIFACTS_DATA_DIR: dataDir,
+  // As inside an agent cockpit session.
+  COCKPIT_SESSION: "c0ffee42",
   NODE_OPTIONS: "--disable-warning=ExperimentalWarning",
 };
 const base = `http://127.0.0.1:${port}`;
@@ -60,6 +62,7 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
 
   const meta = await (await fetch(`${base}/api/artifacts/${published.id}`)).json();
   assert.equal(meta.versions[0].agent, "test-agent");
+  assert.equal(meta.latest_session, "c0ffee42");
 
   const bad = (await client.callTool({ name: "publish_artifact", arguments: { title: "x" } })) as TextResult;
   assert.equal(bad.isError, true);

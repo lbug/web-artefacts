@@ -25,6 +25,8 @@ export interface ArtifactRow {
   latest_version: number;
   version_count: number;
   latest_agent: string | null;
+  /** Cockpit session the latest version was published from; null outside cockpit. */
+  latest_session: string | null;
   open_comments: number;
   /** Distinct browser errors the viewer reported for the latest version. */
   latest_errors: number;
@@ -137,6 +139,7 @@ const ARTIFACT_SELECT = `
          (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id) AS latest_version,
          (SELECT COUNT(*) FROM versions v WHERE v.artifact_id = a.id) AS version_count,
          (SELECT agent FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_agent,
+         (SELECT session FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_session,
          (SELECT COUNT(*) FROM comments c WHERE c.artifact_id = a.id AND c.resolved_at IS NULL) AS open_comments,
          (SELECT COUNT(*) FROM errors e WHERE e.artifact_id = a.id
             AND e.version = (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id)) AS latest_errors
@@ -152,7 +155,14 @@ export class Store {
   }
 
   /** Publishes a new artifact (id omitted) or a new version of an existing one. */
-  async publish(input: { id?: string; title?: string; html: string; agent?: string | null; project?: string | null }) {
+  async publish(input: {
+    id?: string;
+    title?: string;
+    html: string;
+    agent?: string | null;
+    project?: string | null;
+    session?: string | null;
+  }) {
     const now = new Date().toISOString();
     let id = input.id;
     let title = input.title?.trim();
@@ -188,8 +198,8 @@ export class Store {
     const size = new TextEncoder().encode(input.html).byteLength;
     await this.blobs.put(blobKey(id, reserved.version), input.html);
     await this.sql.run(
-      "INSERT INTO versions (artifact_id, version, title, agent, size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      id, reserved.version, reserved.title, input.agent ?? null, size, sha256, now,
+      "INSERT INTO versions (artifact_id, version, title, agent, session, size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      id, reserved.version, reserved.title, input.agent ?? null, input.session ?? null, size, sha256, now,
     );
     await this.index(id, reserved.title, input.html);
     return { id, version: reserved.version, title: reserved.title, unchanged: false };
@@ -235,12 +245,22 @@ export class Store {
   }
 
   /** Most recently updated first; all of them unless `limit` is given. */
-  list(opts: { limit?: number; project?: string } = {}): Promise<ArtifactRow[]> {
+  /** `session`: only artifacts with at least one version from that cockpit session. */
+  list(opts: { limit?: number; project?: string; session?: string } = {}): Promise<ArtifactRow[]> {
     // Skip artifacts whose first version never finished writing.
-    const params: SqlValue[] = opts.project === undefined ? [] : [opts.project];
+    const params: SqlValue[] = [];
+    let filter = "";
+    if (opts.project !== undefined) {
+      filter += " AND a.project = ?";
+      params.push(opts.project);
+    }
+    if (opts.session !== undefined) {
+      filter += " AND EXISTS (SELECT 1 FROM versions v WHERE v.artifact_id = a.id AND v.session = ?)";
+      params.push(opts.session);
+    }
     return this.sql.all<ArtifactRow>(
       `${ARTIFACT_SELECT} WHERE EXISTS (SELECT 1 FROM versions v WHERE v.artifact_id = a.id)
-       ${opts.project === undefined ? "" : "AND a.project = ?"} ORDER BY a.updated_at DESC, a.rowid DESC LIMIT ?`,
+       ${filter} ORDER BY a.updated_at DESC, a.rowid DESC LIMIT ?`,
       ...params, opts.limit ?? -1, // LIMIT -1: no limit; rowid keeps the order stable for equal timestamps
     );
   }

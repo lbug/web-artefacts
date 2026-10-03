@@ -4,6 +4,11 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 
 ## Unreleased
 
+### Added
+- Cockpit integration: versions remember the `COCKPIT_SESSION` they were published from (`latest_session`, `GET /api/artifacts?session=`).
+- `GET /api/events`: server-sent events for all artifacts, each with the artifact's current state.
+- `ARTIFACTS_FRAME_ANCESTORS`: origins allowed to embed the viewer (and the artifact frames inside it).
+
 ## 0.4.0 - 2026-09-30
 
 ### Added
