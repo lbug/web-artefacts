@@ -37,7 +37,7 @@ Just talk to your agent, e.g. "explain this as a diagram" or "show me three draf
 
 What you say explicitly wins, e.g. "just show it" or "wait for my feedback". The agent talks to you in your language.
 
-In the feedback loop, the comment panel shows whether the agent is currently waiting for your feedback. Comments you write in a row reach it together: it waits until you pause for 5 seconds. For decisions, the agent can put buttons or inputs into the page: your choices collect next to the comment box, and you send them together with your comment.
+In the feedback loop, the comment panel shows whether the agent is currently waiting for your feedback. **Several comments at once:** "Add" (Ctrl+Enter) keeps a comment as a draft, so you can look around, point at more elements and edit or remove drafts; "Send feedback" (Ctrl+Shift+Enter) sends all of them together. Drafts stay in your browser and survive a reload; the agent sees nothing until you send. "Send" without drafts sends the comment right away. For decisions, the agent can put buttons or inputs into the page: your choices collect next to the comment box, and you send them together with your comment.
 
 **Pointing at an element:** click "Point at element" at the bottom right of the preview, then an element in the page (Esc cancels). The comment then carries that element, so "make this bigger" is unambiguous for the agent. Clicking the element reference in a comment highlights it in the page again.
 

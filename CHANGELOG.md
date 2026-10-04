@@ -8,6 +8,7 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 - Cockpit integration: versions remember the `COCKPIT_SESSION` they were published from (`latest_session`, `GET /api/artifacts?session=`).
 - `GET /api/events`: server-sent events for all artifacts, each with the artifact's current state.
 - `ARTIFACTS_FRAME_ANCESTORS`: origins allowed to embed the viewer (and the artifact frames inside it).
+- Viewer: comments can be collected as drafts ("Add", Ctrl+Enter) and sent together ("Send feedback", Ctrl+Shift+Enter). Drafts stay in the browser, so the agent never acts on half of the feedback.
 
 ## 0.4.0 - 2026-09-30
 

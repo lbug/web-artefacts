@@ -34,6 +34,7 @@ const fullDate = (iso) => new Date(iso).toLocaleString();
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  remove(k) { try { localStorage.removeItem(k); } catch {} },
 };
 
 let toastTimer;
@@ -249,21 +250,27 @@ async function renderViewer(id) {
   } });
   resolvedToggle.checked = state.showResolved;
 
-  const textarea = h("textarea", { placeholder: `Feedback for the agent … (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"}+Enter sends)`, "aria-label": "Comment" });
+  const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+  const textarea = h("textarea", { placeholder: `Feedback for the agent … (${mod}+Enter adds it, ${mod}+Shift+Enter sends all)`, "aria-label": "Comment" });
   const nameInput = h("input", { value: store.get("author", "User"), "aria-label": "Your name", onchange: () => store.set("author", nameInput.value.trim() || "User") });
   const forVersion = h("span");
   const agentStatus = h("div", { class: "agent-status" });
   const choicesEl = h("div", { class: "choices", "aria-label": "Choices from the page", hidden: true });
-  const sendBtn = h("button", { class: "btn primary", onclick: send }, "Send");
+  const addBtn = h("button", { class: "btn", title: "Add to your feedback without sending it yet", onclick: addDraft }, "Add");
+  const sendBtn = h("button", { class: "btn primary", onclick: sendFeedback }, "Send");
   // Sits on the preview, where the user wants to point.
   const pickBtn = h("button", { class: "pick", "aria-pressed": "false", title: "Attach a part of the page to your comment", onclick: togglePicking }, "Point at element");
   const errorsEl = h("span", { class: "errors", hidden: true });
-  textarea.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+  textarea.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    e.shiftKey ? sendFeedback() : addDraft();
+  });
 
   const panel = h("aside", { class: "panel" },
     h("header", {}, h("h2", {}, "Comments"), h("label", { class: "toggle" }, resolvedToggle, "Show resolved")),
     commentsList,
-    h("div", { class: "composer" }, agentStatus, choicesEl, textarea, h("div", { class: "row" }, "As", nameInput, forVersion, sendBtn)));
+    h("div", { class: "composer" }, agentStatus, choicesEl, textarea, h("div", { class: "row" }, "As", nameInput, forVersion, addBtn, sendBtn)));
 
   const body = h("div", { class: "body" }, h("div", { class: "stage-wrap" }, stage, pickBtn), panel);
   root.replaceChildren(h("div", { class: "viewer" },
@@ -286,23 +293,81 @@ async function renderViewer(id) {
     }
   }
 
-  async function send() {
+  // Comments collect as drafts until the user sends them all at once, so an
+  // agent never acts on half of the feedback. Drafts live only in this
+  // browser (shared by all tabs and embeds of the viewer), never on the server.
+  const draftsKey = `drafts:${id}`;
+  const loadDrafts = () => {
+    try { return JSON.parse(store.get(draftsKey, "[]")); } catch { return []; }
+  };
+  let drafts = loadDrafts();
+  const saveDrafts = () => (drafts.length ? store.set(draftsKey, JSON.stringify(drafts)) : store.remove(draftsKey));
+  window.addEventListener("storage", (e) => {
+    if (e.key !== draftsKey) return;
+    drafts = loadDrafts();
+    renderComments();
+  });
+
+  // Takes the composer's content (choices and free text, as one comment) as a draft and clears the composer.
+  function takeComposer() {
     const text = textarea.value.trim();
-    if (!text && choices.size === 0) return;
-    // Choices and free text go out together, as one comment.
+    if (!text && choices.size === 0) return null;
     const body = [[...choices.values()].map((c) => `- ${c}`).join("\n"), text].filter(Boolean).join("\n\n");
-    sendBtn.disabled = true;
+    const draft = { body, anchor, version: current() };
+    textarea.value = "";
+    choices.clear();
+    anchor = null;
+    renderChoices();
+    return draft;
+  }
+
+  function addDraft() {
+    const draft = takeComposer();
+    if (!draft) return;
+    drafts.push(draft);
+    saveDrafts();
+    renderComments();
+    textarea.focus();
+  }
+
+  function editDraft(i) {
+    const pending = takeComposer();
+    if (pending) drafts.push(pending);
+    const [draft] = drafts.splice(i, 1);
+    saveDrafts();
+    textarea.value = draft.body;
+    anchor = draft.anchor;
+    renderChoices();
+    renderComments();
+    textarea.focus();
+  }
+
+  function removeDraft(i) {
+    drafts.splice(i, 1);
+    saveDrafts();
+    renderComments();
+  }
+
+  async function sendFeedback() {
+    const pending = takeComposer();
+    if (pending) drafts.push(pending);
+    if (drafts.length === 0) return;
+    saveDrafts();
+    sendBtn.disabled = addBtn.disabled = true;
     try {
-      await api(`/api/artifacts/${id}/comments`, { method: "POST", body: JSON.stringify({ body, anchor, version: current(), author: nameInput.value.trim() || "User" }) });
-      textarea.value = "";
-      choices.clear();
-      anchor = null;
-      renderChoices();
+      // One by one, so a failure keeps exactly the drafts that were not sent.
+      while (drafts.length > 0) {
+        const { body, anchor, version } = drafts[0];
+        await api(`/api/artifacts/${id}/comments`, { method: "POST", body: JSON.stringify({ body, anchor, version, author: nameInput.value.trim() || "User" }) });
+        drafts.shift();
+        saveDrafts();
+      }
       await loadMeta();
     } catch (e) {
       toast(`Sending failed: ${e.message}`);
+      renderComments();
     } finally {
-      sendBtn.disabled = false;
+      sendBtn.disabled = addBtn.disabled = false;
       textarea.focus();
     }
   }
@@ -318,22 +383,34 @@ async function renderViewer(id) {
     const open = all.filter((c) => !c.resolved_at && c.source !== "agent").length;
     commentsBadge.textContent = open;
     commentsBadge.hidden = open === 0;
-    if (shown.length === 0) {
+    sendBtn.textContent = drafts.length ? `Send feedback (${drafts.length})` : "Send";
+    if (shown.length === 0 && drafts.length === 0) {
       commentsList.replaceChildren(all.length
         ? h("div", { class: "none" }, "All resolved.")
         : h("div", { class: "none" }, "No comments yet. Write below what the agent should change.",
-          h("p", { class: "tip" }, "Tip: “Point at element” at the bottom right of the preview attaches a part of the page to your comment, so the agent knows what you mean.")));
+          h("p", { class: "tip" }, "Tip: “Point at element” at the bottom right of the preview attaches a part of the page to your comment, so the agent knows what you mean. With “Add” you collect several comments and send them together.")));
       return;
     }
     const atBottom = commentsList.scrollHeight - commentsList.scrollTop - commentsList.clientHeight < 40;
-    commentsList.replaceChildren(...shown.map((c) => h("div", { class: `comment${c.source === "agent" ? " agent" : ""}${c.resolved_at ? " resolved" : ""}` },
-      h("div", { class: "head" },
-        h("span", { class: "who" }, c.author),
-        h("button", { class: "ver", title: "View this version", onclick: () => { state.version = c.version === state.meta.latest_version ? null : c.version; update(); } }, `v${c.version}`),
-        h("span", { title: fullDate(c.created_at) }, ago(c.created_at)),
-        c.source !== "agent" && h("button", { class: "btn ghost sm act", onclick: () => setResolved(c.id, !c.resolved_at) }, c.resolved_at ? "Reopen" : "✓ Resolve")),
-      c.anchor && h("button", { class: "anchor", title: `Show in the page: ${c.anchor.selector}`, onclick: () => showAnchor(c) }, `⌖ ${anchorLabel(c.anchor)}`),
-      h("div", { class: "text" }, c.body))));
+    const versionButton = (version) => h("button", { class: "ver", title: "View this version", onclick: () => { state.version = version === state.meta.latest_version ? null : version; update(); } }, `v${version}`);
+    const anchorButton = (c) => c.anchor && h("button", { class: "anchor", title: `Show in the page: ${c.anchor.selector}`, onclick: () => showAnchor(c) }, `⌖ ${anchorLabel(c.anchor)}`);
+    commentsList.replaceChildren(
+      ...shown.map((c) => h("div", { class: `comment${c.source === "agent" ? " agent" : ""}${c.resolved_at ? " resolved" : ""}` },
+        h("div", { class: "head" },
+          h("span", { class: "who" }, c.author),
+          versionButton(c.version),
+          h("span", { title: fullDate(c.created_at) }, ago(c.created_at)),
+          c.source !== "agent" && h("button", { class: "btn ghost sm act", onclick: () => setResolved(c.id, !c.resolved_at) }, c.resolved_at ? "Reopen" : "✓ Resolve")),
+        anchorButton(c),
+        h("div", { class: "text" }, c.body))),
+      ...drafts.map((d, i) => h("div", { class: "comment draft" },
+        h("div", { class: "head" },
+          h("span", { class: "who", title: "Not sent yet – the agent doesn't see it" }, "Draft"),
+          versionButton(d.version),
+          h("button", { class: "btn ghost sm act", onclick: () => editDraft(i) }, "Edit"),
+          h("button", { class: "btn ghost sm", "aria-label": "Remove draft", title: "Remove", onclick: () => removeDraft(i) }, "×")),
+        anchorButton(d),
+        h("div", { class: "text" }, d.body))));
     if (atBottom) commentsList.scrollTop = commentsList.scrollHeight;
   }
 
