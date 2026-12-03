@@ -254,6 +254,19 @@ test("stdio MCP files artifacts under the agent's git repository and lists that 
   assert.match(all, /^\w+ "Cart" shop v1 updated [\d-]+ [\d:]+ – 1 open comment\(s\)$/m);
   assert.ok(listed(all).some(([title, project]) => title === "Demo" && project === basename(dataDir)));
 
+  // Archived artifacts leave the notes, the list and search, but still open by id.
+  const archive = (archived: boolean) =>
+    fetch(`${base}/api/artifacts/${cartId}/archive`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ archived }) });
+  await archive(true);
+  const archivedRead = textOf(await client.callTool({ name: "read_artifact", arguments: { id: cartId } }));
+  assert.match(archivedRead, /^# Cart/);
+  assert.doesNotMatch(archivedRead, /Note:/);
+  assert.match(await list(), /^No artifacts in project "shop"/);
+  assert.doesNotMatch(await list({ all_projects: true }), /"Cart"/);
+  const archivedSearch = (await client.callTool({ name: "search_artifacts", arguments: { query: "cart" } })).structuredContent as { hits: unknown[] };
+  assert.deepEqual(archivedSearch.hits, []);
+  await archive(false);
+
   // The list is cut off to protect the agent's context, and says so.
   for (let i = 0; i < 100; i++) {
     await fetch(`${base}/api/artifacts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html: `<p>${i}</p>`, title: `Bulk ${i}`, project: "shop" }) });

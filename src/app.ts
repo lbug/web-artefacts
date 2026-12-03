@@ -12,7 +12,7 @@ import { VERSION } from "./version.ts";
 import { CDN_ORIGINS as CDNS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "./allowed-origins.ts";
 import { MAX_HTML_BYTES, rawOrigin, viewerOrigin, type Config } from "./config.ts";
 import { Presence } from "./presence.ts";
-import { isValidId, MIN_TERM_LENGTH, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
+import { isValidId, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
 
 const MAX_WAIT_SECONDS = 600;
 const MAX_SETTLE_SECONDS = 30;
@@ -161,6 +161,7 @@ function optAnchor(v: unknown): Anchor | null {
 function onError(err: Error, c: Context) {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   if (err instanceof NotFound) return c.json({ error: err.message }, 404);
+  if (err instanceof NotArchived) return c.json({ error: err.message }, 409);
   console.error(err);
   return c.json({ error: "Internal error" }, 500);
 }
@@ -243,22 +244,28 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
   const rawUrl = rawUrlFor(cfg);
 
   // `project` limits the list to one project, `limit` to the most recently updated artifacts.
+  // Archived artifacts are left out; `archived=true` lists only those.
   app.get("/api/artifacts", async (c) => {
     const limit = Number(c.req.query("limit"));
     const list = await store.list({
       project: c.req.query("project"),
       session: c.req.query("session"),
       limit: Number.isInteger(limit) && limit > 0 ? limit : undefined,
+      archived: c.req.query("archived") === "true",
     });
     return c.json(list.map((a) => ({ ...withUrls(a), raw_url: rawUrl(a.id, a.latest_version) })));
   });
 
-  // Full-text search over titles and page text; `project` and `limit` as for the list.
+  // Full-text search over titles and page text; `project`, `limit` and `archived` as for the list.
   app.get("/api/search", async (c) => {
     const q = c.req.query("q") ?? "";
     if (searchTerms(q).length === 0) throw new HTTPException(400, { message: `Search terms need at least ${MIN_TERM_LENGTH} characters` });
     const limit = Number(c.req.query("limit"));
-    const hits = await store.search(q, { project: c.req.query("project"), limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : undefined });
+    const hits = await store.search(q, {
+      project: c.req.query("project"),
+      limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : undefined,
+      archived: c.req.query("archived") === "true",
+    });
     return c.json(hits.map(withUrls));
   });
 
@@ -292,6 +299,21 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
       versions: versions.map((v) => ({ ...v, raw_url: rawUrl(id, v.version) })),
       comments,
     });
+  });
+
+  // Archived artifacts leave the gallery, lists, search and the agents' notes,
+  // but still open by id. A new version unarchives them.
+  app.post("/api/artifacts/:id/archive", async (c) => {
+    const id = paramId(c);
+    const body = await jsonBody(c);
+    if (typeof body.archived !== "boolean") throw new HTTPException(400, { message: "Field 'archived' must be true or false" });
+    return c.json(withUrls(await store.setArchived(id, body.archived)));
+  });
+
+  // Deletes an archived artifact for good (`web-artefacts prune`); active ones get 409.
+  app.delete("/api/artifacts/:id", async (c) => {
+    const id = paramId(c);
+    return c.json({ id, ...(await store.delete(id)) });
   });
 
   // Source of one version as plain text (used by the diff view and read_artifact).
