@@ -2,7 +2,7 @@
 // Streamable HTTP endpoint (/mcp). Tools talk to the artifact service through
 // its HTTP API, so the same code works in and out of process.
 
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -16,7 +16,7 @@ export const SERVER_INSTRUCTIONS = `web-artefacts publishes self-contained HTML 
 
 HTML: inline CSS/JS. External scripts, styles and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com or esm.sh; fonts from Google Fonts; your own images as data: URLs or inline SVG. fetch() to other hosts, form targets, cookies and localStorage are blocked. Use library versions you know exist rather than guessing; publish_artifact checks CDN URLs and warns about missing files and blocked hosts.
 
-Saving tokens: write the page to a local file, revise it with small edits and publish it with path. A new version then costs only your edit, not the whole page. Pass html only for one-off pages. Call read_artifact only when you have no local file (e.g. in another session), then save the source to a file and continue with path.
+Saving tokens: write the page to a local file, revise it with small edits and publish it with path. A new version then costs only your edit, not the whole page. Pass html only for one-off pages. Call read_artifact only when you have no local file (e.g. in another session), and pass save_to with an absolute path: the source then goes to that file instead of into your context, and you continue with path.
 
 Two ways to use it – pick one based on the request:
 A) Show (default): the user wants something explained, visualized or summarized. → publish_artifact, give the URL, done. Do not wait for comments; follow-up questions come through the chat.
@@ -42,7 +42,8 @@ const SETTLE_SECONDS = 5;
 /** read_artifact returns at most this much source, to protect the agent's context. */
 const MAX_READ_CHARS = 200_000;
 
-/** list_artifacts returns at most this many artifacts, to protect the agent's context. */
+/** list_artifacts returns this many artifacts unless asked for more, up to MAX_LIST. */
+const DEFAULT_LIST = 20;
 const MAX_LIST = 100;
 
 /** Without a project, notes only cover artifacts updated or commented on within this many hours. */
@@ -126,24 +127,6 @@ const PublishedSchema = z.object({
   url: z.string(),
   next_step: z.string(),
   warnings: z.array(z.string()).optional().describe("Resources the page will fail to load; fix them in a new version"),
-  note: z.string().optional(),
-});
-
-const ListSchema = z.object({
-  artifacts: z.array(
-    z.object({
-      id: z.string(),
-      title: z.string(),
-      project: z.string().nullable(),
-      latest_version: z.number().int(),
-      updated_at: z.string(),
-      latest_agent: z.string().nullable(),
-      open_comments: z.number().int(),
-      browser_errors: z.number().int().describe("Distinct browser errors the viewer reported for the latest version"),
-      url: z.string(),
-    }),
-  ),
-  project: z.string().optional().describe("The project the list is limited to; absent when it lists all artifacts"),
   note: z.string().optional(),
 });
 
@@ -280,27 +263,28 @@ export function createMcpServer(opts: {
     {
       title: "List artifacts",
       description:
-        `Lists artifacts with id, title, project, latest version, agent and number of open comments, the ${MAX_LIST} most recently updated first. By default only those of the current project (your git repository or working directory); all_projects lists those of every project.`,
+        `Lists artifacts, most recently updated first, one line each: id, title, project, latest version, last update, and open comments and browser errors when there are any. By default only those of the current project (your git repository or working directory); all_projects lists those of every project.`,
       inputSchema: z.object({
         all_projects: z.boolean().optional().describe("List the artifacts of all projects, not just the current one"),
+        limit: z.number().int().min(1).max(MAX_LIST).optional().describe(`How many to list. Default ${DEFAULT_LIST}, max ${MAX_LIST}`),
       }),
-      outputSchema: ListSchema,
       annotations: { ...LOCAL, readOnlyHint: true },
     },
-    tool(async ({ all_projects }) => {
+    tool(async ({ all_projects, limit = DEFAULT_LIST }) => {
       const project = all_projects ? undefined : opts.project;
       // One more than shown tells whether the list was cut off.
-      const query = `limit=${MAX_LIST + 1}${project ? `&project=${encodeURIComponent(project)}` : ""}`;
+      const query = `limit=${limit + 1}${project ? `&project=${encodeURIComponent(project)}` : ""}`;
       const list = await api<ArtifactSummary[]>(fetchApi, `/api/artifacts?${query}`);
-      const artifacts = list.slice(0, MAX_LIST).map(({ id, title, project, latest_version, updated_at, latest_agent, open_comments, latest_errors, url }) => ({
-        id, title, project, latest_version, updated_at, latest_agent, open_comments, browser_errors: latest_errors, url,
-      }));
-      const note =
-        project && artifacts.length === 0 ? `No artifacts in project "${project}". Pass all_projects: true to list all.`
-        : list.length > MAX_LIST ? `Only the ${MAX_LIST} most recently updated artifacts are listed. Find older ones with search_artifacts.`
-        : undefined;
-      const listed = artifacts.length ? JSON.stringify(artifacts, null, 2) : "";
-      return text([listed, note].filter(Boolean).join("\n\n") || "[]", { artifacts, ...(project ? { project } : {}), ...(note ? { note } : {}) });
+      if (list.length === 0) return text(project ? `No artifacts in project "${project}". Pass all_projects: true to list all.` : "No artifacts yet.");
+      const lines = list.slice(0, limit).map((a) => {
+        const counts = [a.open_comments && `${a.open_comments} open comment(s)`, a.latest_errors && `${a.latest_errors} browser error(s)`].filter(Boolean);
+        return `${a.id} "${a.title}" ${a.project ?? "(no project)"} v${a.latest_version} updated ${a.updated_at.slice(0, 16).replace("T", " ")}${counts.length ? ` – ${counts.join(", ")}` : ""}`;
+      });
+      const heading = `${project ? `Artifacts of project "${project}"` : "Artifacts of all projects"}, most recently updated first (UTC). URL: ${list[0].url.replace(/[^/]+$/, "<id>")}`;
+      const cut = list.length > limit
+        ? `\nOnly the ${limit} most recently updated are listed.${limit < MAX_LIST ? ` Pass limit (max ${MAX_LIST}) for more, or` : ""} Find older ones with search_artifacts.`
+        : "";
+      return text(`${heading}\n${lines.join("\n")}${cut}`);
     }, "none"),
   );
 
@@ -333,23 +317,36 @@ export function createMcpServer(opts: {
     "read_artifact",
     {
       title: "Read artifact",
-      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one.",
+      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result.",
       inputSchema: z.object({
         id: idParam,
         version: z.number().int().positive().optional(),
+        save_to: z.string().optional().describe("Absolute path of a new file: writes the full source there and returns only metadata, then continue with publish_artifact(path). Refuses to overwrite a file with other content. Not available over HTTP"),
       }),
-      annotations: { ...LOCAL, readOnlyHint: true },
+      annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    tool(async ({ id, version }) => {
+    tool(async ({ id, version, save_to }) => {
+      if (save_to && !opts.cwd) return fail("save_to is only available over stdio, where the file is written on your machine.");
+      if (save_to && !isAbsolute(save_to)) return fail("save_to must be an absolute path.");
       const meta = await api<ArtifactSummary>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}`);
       const v = version ?? meta.latest_version;
       let html = await api<string>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/versions/${v}`);
-      if (html.length > MAX_READ_CHARS) {
-        html = `${html.slice(0, MAX_READ_CHARS)}\n\n[… truncated: ${html.length - MAX_READ_CHARS} of ${html.length} characters omitted]`;
-      }
       const { errors } = await api<{ errors: BrowserError[] }>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/errors?version=${v}`);
       const errorSection = errors.length ? `\nBrowser errors the viewer reported for this version:\n${formatErrors(errors)}\n` : "";
-      return text(`# ${meta.title} — version ${v} of ${meta.latest_version}\nURL: ${meta.url}\n${errorSection}\n${html}`);
+      const heading = `# ${meta.title} — version ${v} of ${meta.latest_version}\nURL: ${meta.url}\n${errorSection}`;
+      if (save_to) {
+        const existing = await readFile(save_to, "utf8").catch((e: NodeJS.ErrnoException) => {
+          if (e.code === "ENOENT") return null;
+          throw e;
+        });
+        if (existing !== null && existing !== html) return fail(`${save_to} already exists with other content. Pass another path.`);
+        if (existing === null) await writeFile(save_to, html, { flag: "wx" });
+        return text(`${heading}\nSaved the source (${html.length} characters) to ${save_to}. Edit that file and publish it with path and id "${id}".`);
+      }
+      if (html.length > MAX_READ_CHARS) {
+        html = `${html.slice(0, MAX_READ_CHARS)}\n\n[… truncated: ${html.length - MAX_READ_CHARS} of ${html.length} characters omitted; pass save_to for the full source]`;
+      }
+      return text(`${heading}\n${html}`);
     }),
   );
 

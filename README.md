@@ -62,9 +62,9 @@ Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
 | Tool | Purpose |
 |---|---|
 | `publish_artifact(path \| html, title, id?)` | Without `id` a new artifact (`title` required), with `id` a new version of the same URL (`title` optional). Identical HTML and title return the existing version instead of creating a new one. Warns about missing CDN files and blocked hosts. `path` is preferred: the agent edits its file and a revision costs only the edit |
-| `list_artifacts(all_projects?)` | The 100 most recently updated artifacts of the current project (the agent's git repository or working directory), or of all projects, including open comment and browser error counts |
+| `list_artifacts(all_projects?, limit?)` | The most recently updated artifacts (default 20, max 100) of the current project (the agent's git repository or working directory), or of all projects. One compact line each, with open comment and browser error counts |
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
-| `read_artifact(id, version?)` | HTML source of a version, plus the browser errors reported for it |
+| `read_artifact(id, version?, save_to?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten |
 | `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at |
 | `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors |
 | `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer. Reports comment ids that do not belong to the artifact |

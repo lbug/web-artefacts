@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,9 +118,32 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   assert.match(read, /version 1 of 2/);
   assert.match(read, /<h1>v1<\/h1>/);
 
+  // save_to writes the full source to a file and keeps it out of the result.
+  const saveTo = join(dataDir, "saved.html");
+  const saved = textOf(await client.callTool({ name: "read_artifact", arguments: { id: published.id, version: 1, save_to: saveTo } }));
+  assert.match(saved, /version 1 of 2/);
+  assert.match(saved, /Saved the source \(11 characters\)/);
+  assert.doesNotMatch(saved, /<h1>/);
+  assert.equal(readFileSync(saveTo, "utf8"), "<h1>v1</h1>");
+  // The same content again is fine, other content is never overwritten.
+  assert.equal(((await client.callTool({ name: "read_artifact", arguments: { id: published.id, version: 1, save_to: saveTo } })) as TextResult).isError, undefined);
+  const clash = (await client.callTool({ name: "read_artifact", arguments: { id: published.id, version: 2, save_to: saveTo } })) as TextResult;
+  assert.equal(clash.isError, true);
+  assert.match(clash.content[0].text, /already exists with other content/);
+  assert.equal(readFileSync(saveTo, "utf8"), "<h1>v1</h1>");
+  assert.equal(((await client.callTool({ name: "read_artifact", arguments: { id: published.id, save_to: "rel.html" } })) as TextResult).isError, true);
+  // Large pages are truncated in the result, but saved in full.
+  const bigHtml = `<p>${"x".repeat(250_000)}</p>`;
+  const big = await (await fetch(`${base}/api/artifacts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html: bigHtml, title: "Big" }) })).json();
+  assert.match(textOf(await client.callTool({ name: "read_artifact", arguments: { id: big.id } })), /truncated: 50007 of 250007 characters omitted; pass save_to/);
+  await client.callTool({ name: "read_artifact", arguments: { id: big.id, save_to: join(dataDir, "big.html") } });
+  assert.equal(readFileSync(join(dataDir, "big.html"), "utf8"), bigHtml);
+
+  // One compact line per artifact instead of JSON.
   const listResult = await client.callTool({ name: "list_artifacts", arguments: {} });
-  assert.equal(JSON.parse(textOf(listResult))[0].latest_version, 2);
-  assert.equal((listResult.structuredContent as { artifacts: Array<{ latest_version: number }> }).artifacts[0].latest_version, 2);
+  assert.equal(listResult.structuredContent, undefined);
+  assert.match(textOf(listResult), new RegExp(`^Artifacts of project "${basename(dataDir)}", most recently updated first \\(UTC\\)\\. URL: ${base}/a/<id>$`, "m"));
+  assert.match(textOf(listResult), new RegExp(`^${published.id} "Demo" ${basename(dataDir)} v2 updated \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$`, "m"));
 
   // Errors the viewer reports for the latest version wake a waiting agent.
   const waitingForErrors = client.callTool({ name: "wait_for_comments", arguments: { id: published.id, timeout_seconds: 10 } });
@@ -207,35 +230,37 @@ test("stdio MCP files artifacts under the agent's git repository and lists that 
   await client.connect(
     new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../src/cli.ts", import.meta.url)), "mcp"], env, cwd: join(repo, "src"), stderr: "pipe" }),
   );
-  type Listed = { artifacts: Array<{ title: string; project: string | null }>; project?: string; note?: string };
-  const list = async (args = {}) => (await client.callTool({ name: "list_artifacts", arguments: args })).structuredContent as Listed;
+  const list = async (args = {}) => textOf(await client.callTool({ name: "list_artifacts", arguments: args }));
+  // [title, project] of each listed artifact.
+  const listed = (t: string) => [...t.matchAll(/^\w+ "([^"]*)" (\S+) v\d+ /gm)].map((m) => [m[1], m[2]]);
 
-  const empty = await list();
-  assert.equal(empty.project, "shop");
-  assert.deepEqual(empty.artifacts, []);
-  assert.match(empty.note ?? "", /all_projects: true/);
+  assert.match(await list(), /^No artifacts in project "shop"\. Pass all_projects: true/);
 
   const cartText = textOf(await client.callTool({ name: "publish_artifact", arguments: { html: "<p>cart</p>", title: "Cart" } }));
   // Open comments and errors of "Demo" belong to another project: no note here.
   assert.doesNotMatch(cartText, /Note:/);
   const cartId = parsePublished(cartText).id;
-  assert.deepEqual((await list()).artifacts.map((a) => [a.title, a.project]), [["Cart", "shop"]]);
+  assert.deepEqual(listed(await list()), [["Cart", "shop"]]);
   await fetch(`${base}/api/artifacts/${cartId}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "Cheaper" }) });
   const noted = textOf(await client.callTool({ name: "read_artifact", arguments: { id: cartId } }));
   assert.match(noted, /open user comments – "Cart" \(id \w+\): 1\./);
   assert.doesNotMatch(noted, /Demo/);
   const all = await list({ all_projects: true });
-  assert.equal(all.project, undefined);
-  assert.ok(all.artifacts.some((a) => a.title === "Demo" && a.project === basename(dataDir)));
+  assert.match(all, /^Artifacts of all projects/);
+  assert.match(all, /^\w+ "Cart" shop v1 updated [\d-]+ [\d:]+ – 1 open comment\(s\)$/m);
+  assert.ok(listed(all).some(([title, project]) => title === "Demo" && project === basename(dataDir)));
 
   // The list is cut off to protect the agent's context, and says so.
   for (let i = 0; i < 100; i++) {
     await fetch(`${base}/api/artifacts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html: `<p>${i}</p>`, title: `Bulk ${i}`, project: "shop" }) });
   }
-  const long = await client.callTool({ name: "list_artifacts", arguments: {} });
-  assert.equal((long.structuredContent as Listed).artifacts.length, 100);
-  assert.match((long.structuredContent as Listed).note ?? "", /Only the 100 most recently updated/);
-  assert.match(textOf(long), /Only the 100 most recently updated/);
+  const first = await list();
+  assert.equal(listed(first).length, 20);
+  assert.match(first, /Only the 20 most recently updated are listed\. Pass limit \(max 100\) for more/);
+  const long = await list({ limit: 100 });
+  assert.equal(listed(long).length, 100);
+  assert.match(long, /Only the 100 most recently updated are listed\. Find older ones with search_artifacts\.$/);
+  assert.equal(((await client.callTool({ name: "list_artifacts", arguments: { limit: 101 } })) as TextResult).isError, true);
 
   // Search finds the old artifact again, limited to the project unless asked otherwise.
   type Searched = { hits: Array<{ title: string; snippet: string; url: string }>; project?: string; note?: string };
@@ -265,6 +290,9 @@ test("HTTP MCP endpoint (2026-07-28 client)", async (t) => {
   const rel = (await client.callTool({ name: "publish_artifact", arguments: { path: "relativ.html" } })) as TextResult;
   assert.equal(rel.isError, true);
   assert.match(rel.content[0].text, /absolute/);
+  const save = (await client.callTool({ name: "read_artifact", arguments: { id: res.id, save_to: join(dataDir, "http.html") } })) as TextResult;
+  assert.equal(save.isError, true);
+  assert.match(save.content[0].text, /only available over stdio/);
 
   // Without a project, notes cover artifacts updated or commented on in the last 24 hours.
   const demo = (await (await fetch(`${base}/api/artifacts`)).json()).find((a: { title: string }) => a.title === "Demo");
