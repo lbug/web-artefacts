@@ -42,7 +42,7 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
 
   assert.equal(client.getNegotiatedProtocolVersion(), "2026-07-28");
   const listed = (await client.listTools()).tools;
-  assert.deepEqual(listed.map((t) => t.name).sort(), ["list_artifacts", "publish_artifact", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
+  assert.deepEqual(listed.map((t) => t.name).sort(), ["list_artifacts", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
   for (const t of listed) assert.equal(t.annotations?.openWorldHint, false, t.name);
   assert.equal(listed.find((t) => t.name === "read_comments")!.annotations?.readOnlyHint, true);
   assert.ok(listed.find((t) => t.name === "publish_artifact")!.outputSchema);
@@ -390,4 +390,32 @@ test("HTTP MCP endpoint rejects foreign origins", async () => {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
   });
   assert.equal(res.status, 403);
+});
+
+test("push_data sends live data to a page, replaces or appends, and answers briefly", async (t) => {
+  const client = new Client({ name: "data-agent", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+  const tool = (await client.listTools()).tools.find((x) => x.name === "push_data")!;
+  assert.deepEqual(tool.inputSchema.required, ["id", "data"]);
+
+  const { id } = parsePublished(textOf(await client.callTool({ name: "publish_artifact", arguments: { html: "<ul id=log></ul>", title: "Live" } })));
+  const push = (args: Record<string, unknown>) => client.callTool({ name: "push_data", arguments: { id, ...args } }) as Promise<TextResult>;
+  assert.match(textOf(await push({ data: { done: 3, total: 10 } })), /^Pushed "default"\./);
+  assert.match(textOf(await push({ key: "log", data: "step 1", mode: "append" })), /^Appended to "log" \(1 items\)\./);
+  assert.match(textOf(await push({ key: "log", data: "step 2", mode: "append" })), /^Appended to "log" \(2 items\)\./);
+  assert.deepEqual(await (await fetch(`${base}/api/artifacts/${id}/data`)).json(), { default: { done: 3, total: 10 }, log: ["step 1", "step 2"] });
+
+  const missing = await push({ key: "x" });
+  assert.equal(missing.isError, true);
+  assert.match(textOf(missing), /data/);
+  const badKey = await push({ key: "no spaces", data: 1 });
+  assert.equal(badKey.isError, true);
+  assert.match(textOf(badKey), /Invalid data key/);
+  const tooLarge = await push({ data: "x".repeat(1024 * 1024) });
+  assert.equal(tooLarge.isError, true);
+  assert.match(textOf(tooLarge), /413: Data is larger than 1 MB/);
+  // Viewer URLs work as ids.
+  assert.match(textOf(await client.callTool({ name: "push_data", arguments: { id: `${base}/a/${id}`, data: 0 } })), /^Pushed/);
+  await client.close();
 });

@@ -31,6 +31,11 @@ While the viewer shows a page, it reports JavaScript errors, failed loads and re
 
 Letting the user answer with clicks: when you ask for choices or values (pick a draft, tune a color), give the page buttons or inputs that call parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*"). Choices collect next to the comment box in the viewer and go out together with the user's next comment, as "- <text>" lines. Give each question its own key: a new choice with the same key replaces the earlier answer, so the user can change their mind and still answer several questions in one message. Make each text self-explanatory, since it is all you receive.
 
+Live data: for pages that change while you work (progress of a running job, test results coming in, a graph filling up), publish the page once, then send updates with push_data instead of republishing. Open viewers update at once; the latest value per key is stored, so a reload shows it too. The page reads it with:
+  <ul id="log"></ul>
+  <script>webArtefacts.onData("log", (items) => { log.replaceChildren(...items.map((t) => Object.assign(document.createElement("li"), { textContent: t }))); });</script>
+and you call push_data({ id, key: "log", data: "step 3 done", mode: "append" }). Opened on its own in a tab, a page gets no live data.
+
 Rules:
 - After EVERY publish – including new versions – state the URL and the version number in your reply.
 - Always publish revisions with the same id: the URL stays the same and open viewers reload live.
@@ -305,6 +310,30 @@ export function createMcpServer(opts: {
       const heading = res.unchanged ? "Unchanged" : "Published";
       const warningText = warnings.length ? `\n\nWarnings:\n${warnings.map((w) => `- ${w}`).join("\n")}` : "";
       return text(`${heading}: "${res.title}" v${res.version}\nURL: ${res.url}\nid: ${res.id}\n\n${next_step}${warningText}`, published);
+    }),
+  );
+
+  server.registerTool(
+    "push_data",
+    {
+      title: "Push live data",
+      description:
+        'Sends JSON data to a published page without republishing it: open viewers pass it on at once, and the page reads it with webArtefacts.onData(key, callback). Use it for progress, results coming in or a graph filling up – publish the page once, then push updates. The latest value per key is stored with the artifact, so a reload or a later viewer gets it, also after new versions. mode "append" adds data to a list under the key (for logs and events; keeps the last 1000 items). Max 1 MB per call.',
+      inputSchema: z.object({
+        id: idParam,
+        data: z.unknown().describe("Any JSON value: object, list, string, number …"),
+        key: z.string().optional().describe('Channel name, so a page can have several. Default "default"'),
+        mode: z.enum(["replace", "append"]).optional().describe('"replace" (default) sets the value; "append" adds data to the list under key'),
+      }),
+      annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    tool(async ({ id, data, key = "default", mode = "replace" }) => {
+      const res = await api<{ key: string; mode: string; items?: number }>(
+        fetchApi,
+        `/api/artifacts/${encodeURIComponent(id)}/data/${encodeURIComponent(key)}`,
+        { method: "PUT", body: JSON.stringify({ data, mode }) },
+      );
+      return text(res.items === undefined ? `Pushed "${res.key}".` : `Appended to "${res.key}" (${res.items} items).`);
     }),
   );
 
