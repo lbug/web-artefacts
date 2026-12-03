@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,10 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   assert.equal(bad.isError, true);
   const missing = (await client.callTool({ name: "publish_artifact", arguments: { path: "/nope.html" } })) as TextResult;
   assert.equal(missing.isError, true);
+  writeFileSync(join(dataDir, "notes.txt"), "<h1>not a page</h1>");
+  const txt = (await client.callTool({ name: "publish_artifact", arguments: { path: "notes.txt", title: "x" } })) as TextResult;
+  assert.equal(txt.isError, true);
+  assert.match(txt.content[0].text, /\.html/);
 
   // The user comments while the agent waits.
   const waiting = client.callTool({ name: "wait_for_comments", arguments: { id: published.id, timeout_seconds: 10 } });
@@ -232,6 +236,19 @@ test("HTTP MCP endpoint (2026-07-28 client)", async (t) => {
   const rel = (await client.callTool({ name: "publish_artifact", arguments: { path: "relativ.html" } })) as TextResult;
   assert.equal(rel.isError, true);
   assert.match(rel.content[0].text, /absolute/);
+
+  // Over HTTP, path must not turn into a way to read arbitrary local files.
+  writeFileSync(join(dataDir, "secret.txt"), "token=abc");
+  symlinkSync(join(dataDir, "secret.txt"), join(dataDir, "secret-link.html"));
+  mkdirSync(join(dataDir, "folder.html"));
+  writeFileSync(join(dataDir, "huge.html"), Buffer.alloc(10 * 1024 * 1024 + 1, "a"));
+  for (const path of ["secret.txt", "secret-link.html", "folder.html", "huge.html"]) {
+    const res = (await client.callTool({ name: "publish_artifact", arguments: { path: join(dataDir, path), title: "Leak" } })) as TextResult;
+    assert.equal(res.isError, true, path);
+    assert.doesNotMatch(res.content[0].text, /token=abc/);
+  }
+  const page = parsePublished(textOf(await client.callTool({ name: "publish_artifact", arguments: { path: join(dataDir, "page.html"), title: "File" } })));
+  assert.equal(page.version, 1);
   await client.close();
 });
 

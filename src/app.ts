@@ -9,10 +9,9 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer } from "../mcp/tools.ts";
 import { VERSION } from "./version.ts";
 import { CDN_ORIGINS as CDNS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "./allowed-origins.ts";
-import { rawOrigin, viewerOrigin, type Config } from "./config.ts";
+import { MAX_HTML_BYTES, rawOrigin, viewerOrigin, type Config } from "./config.ts";
 import { isValidId, MIN_TERM_LENGTH, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
 
-export const MAX_HTML_BYTES = 10 * 1024 * 1024;
 const MAX_WAIT_SECONDS = 600;
 const MAX_SETTLE_SECONDS = 30;
 

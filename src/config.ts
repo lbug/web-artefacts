@@ -3,6 +3,9 @@ import { join } from "node:path";
 
 // Viewer and raw HTML are served on two ports so they are different origins:
 // artifact JavaScript can never reach the viewer's API or DOM.
+/** Largest artifact HTML the service accepts. */
+export const MAX_HTML_BYTES = 10 * 1024 * 1024;
+
 export interface Config {
   host: string;
   viewerPort: number;
