@@ -4,6 +4,33 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 
 ## Unreleased
 
+### Added
+- Archive: artifacts can be archived and unarchived in the viewer (`POST /api/artifacts/:id/archive`). Archived ones leave the gallery, lists, search and the agents' notes; the gallery shows them with "Archived". A new version unarchives.
+- `web-artefacts prune [--older-than <days>] [--yes]` permanently deletes archived artifacts (`DELETE /api/artifacts/:id`); without `--yes` it only lists them. `status` shows how much space artifacts take.
+- Presence: the viewer reports whether a page is open, visible and holding unsent drafts (counts only, kept in memory). On timeout `wait_for_comments` says so and whether to wait again or ask in the chat.
+- Agent replies from `resolve_comments` are linked to the comments they answer (`reply_to`) and the latest one stays visible in the viewer.
+- `read_artifact(save_to)`: writes the full source to a file instead of the result (stdio only, never overwrites other content).
+- Links in artifacts open in a new tab after the user confirms in a toast, instead of breaking the preview.
+- Gallery: searches page text from 3 characters on, with snippets, and updates live from `/api/events`.
+- Viewer: preview widths (Full, Tablet 768, Mobile 390) and "Compare", two versions side by side.
+- Tool ids accept the viewer URL (`…/a/<id>`).
+
+### Changed
+- `list_artifacts` returns one line per artifact, 20 by default (`limit`, max 100), without `structuredContent`.
+- The notes about open comments and browser errors only cover the agent's project (over HTTP: artifacts active in the last 24 hours).
+- `publish_artifact` requires a title for a new artifact.
+- `raw_url` carries a hash of the page CSP (`?c=`), so a changed CSP, e.g. `ARTIFACTS_FRAME_ANCESTORS`, is not hidden by cached pages.
+- A warning at startup when `ARTIFACTS_HOST` is not a loopback address. `ARTIFACTS_HOST` and `ARTIFACTS_URL` are documented.
+
+### Fixed
+- `wait_for_comments` without `after_comment_id` returns open comments written before the call instead of skipping them.
+- `resolve_comments` only resolves comments of the given artifact and reports unknown ids and artifacts instead of claiming success.
+- Comments on a version that does not exist are rejected.
+- The reload button keeps the current mode (it always switched to Preview).
+
+### Security
+- `publish_artifact(path)` only reads regular `.html`/`.htm` files of at most 10 MB, also through symlinks. Over HTTP MCP it could read any file the service can read.
+
 ## 0.5.0 - 2026-12-03
 
 ### Added
