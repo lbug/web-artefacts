@@ -4,6 +4,8 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-03
+
 ### Added
 - Archive: artifacts can be archived and unarchived in the viewer (`POST /api/artifacts/:id/archive`). Archived ones leave the gallery, lists, search and the agents' notes; the gallery shows them with "Archived". A new version unarchives.
 - `web-artefacts prune [--older-than <days>] [--yes]` permanently deletes archived artifacts (`DELETE /api/artifacts/:id`); without `--yes` it only lists them. `status` shows how much space artifacts take.
