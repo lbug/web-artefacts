@@ -46,7 +46,7 @@ test("publish, new version, read back", async () => {
   assert.equal(meta.latest_version, 2);
   assert.equal(meta.latest_agent, "opencode");
   assert.deepEqual(meta.versions.map((v: { version: number }) => v.version), [2, 1]);
-  assert.equal(meta.versions[0].raw_url, `http://127.0.0.1:4401/raw/${a.id}/2`);
+  assert.match(meta.versions[0].raw_url, new RegExp(`^http://127\\.0\\.0\\.1:4401/raw/${a.id}/2\\?c=[0-9a-f]{8}$`));
 
   assert.equal(await (await call(`/api/artifacts/${a.id}/versions/1`)).text(), "<h1>eins</h1>");
   const latest = await call(`/api/artifacts/${a.id}/latest`);
@@ -54,7 +54,7 @@ test("publish, new version, read back", async () => {
 
   const list = await (await call("/api/artifacts")).json();
   assert.equal(list.length, 1);
-  assert.equal(list[0].raw_url, `http://127.0.0.1:4401/raw/${a.id}/2`);
+  assert.equal(list[0].raw_url, meta.versions[0].raw_url);
 });
 
 test("title update with new version", async () => {
@@ -493,4 +493,20 @@ test("frame ancestor origins are validated", () => {
 test("loopback hosts are recognised", () => {
   for (const host of ["127.0.0.1", "127.1.2.3", "localhost", "::1", "[::1]"]) assert.equal(isLoopback(host), true, host);
   for (const host of ["0.0.0.0", "192.168.1.5", "::", "example.com"]) assert.equal(isLoopback(host), false, host);
+});
+
+test("raw URLs change with the CSP-relevant config, so cached pages never keep an old CSP", async () => {
+  const rawUrl = async (overrides: Partial<Config>) => {
+    const { call, raw } = setup(overrides);
+    await call("/api/artifacts", { method: "POST", json: { html: "<p>x</p>", title: "T" } });
+    const [a] = await (await call("/api/artifacts")).json();
+    // The query does not change what is served.
+    const res = await raw.request(a.raw_url, { headers: { host: "127.0.0.1:4401" } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control")!, /immutable/);
+    return a.raw_url.replace(/\/raw\/[^/]+\//, "/raw/<id>/");
+  };
+  const plain = await rawUrl({});
+  assert.equal(await rawUrl({}), plain);
+  assert.notEqual(await rawUrl({ frameAncestors: ["http://127.0.0.1:7317"] }), plain);
 });

@@ -1,5 +1,6 @@
 // HTTP layer: one Hono app for the viewer + API, one for raw artifact HTML.
 
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -38,6 +39,30 @@ export const RAW_CSP = [
 export function frameAncestors(cfg: Config, own: string[] = []): string {
   const all = [...own, ...cfg.frameAncestors];
   return `frame-ancestors ${all.length ? all.join(" ") : "'none'"}`;
+}
+
+// Hosts the raw origin answers to.
+const rawHosts = (cfg: Config) => [`127.0.0.1:${cfg.rawPort}`, `localhost:${cfg.rawPort}`, `${cfg.host}:${cfg.rawPort}`];
+
+/** The full CSP of raw artifact pages. */
+function rawPageCsp(cfg: Config): string {
+  // The CSP names the frame script by its full URL, so artifacts still cannot
+  // load anything else from this origin.
+  const frameScriptSources = [...new Set(rawHosts(cfg))].map((host) => `http://${host}${FRAME_SCRIPT_PATH}`).join(" ");
+  const csp = RAW_CSP.replace(/script-src ([^;]*)/, `script-src $1 ${frameScriptSources}`);
+  // Every ancestor in the chain must be allowed: the viewer, and whoever
+  // embeds the viewer.
+  return `${csp}; ${frameAncestors(cfg, [viewerOrigin(cfg), `http://localhost:${cfg.viewerPort}`])}`;
+}
+
+/**
+ * URL of one version on the raw origin. Browsers cache raw pages as
+ * immutable, CSP included, so the query carries a hash of the CSP and the
+ * package version: a new release or config yields new URLs.
+ */
+function rawUrlFor(cfg: Config): (id: string, version: number) => string {
+  const tag = createHash("sha256").update(`${VERSION}\n${rawPageCsp(cfg)}`).digest("hex").slice(0, 8);
+  return (id, version) => `${rawOrigin(cfg)}/raw/${id}/${version}?c=${tag}`;
 }
 
 // --- Change notifications (SSE for viewers, long-poll for agents) ----------
@@ -214,6 +239,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
   // --- API ---
 
   const withUrls = <T extends { id: string }>(a: T) => ({ ...a, url: `${origin}/a/${a.id}` });
+  const rawUrl = rawUrlFor(cfg);
 
   // `project` limits the list to one project, `limit` to the most recently updated artifacts.
   app.get("/api/artifacts", async (c) => {
@@ -223,7 +249,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
       session: c.req.query("session"),
       limit: Number.isInteger(limit) && limit > 0 ? limit : undefined,
     });
-    return c.json(list.map((a) => ({ ...withUrls(a), raw_url: `${rawOrigin(cfg)}/raw/${a.id}/${a.latest_version}` })));
+    return c.json(list.map((a) => ({ ...withUrls(a), raw_url: rawUrl(a.id, a.latest_version) })));
   });
 
   // Full-text search over titles and page text; `project` and `limit` as for the list.
@@ -262,7 +288,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
     const [artifact, versions, comments] = await Promise.all([store.get(id), store.versions(id), store.comments(id)]);
     return c.json({
       ...withUrls(artifact),
-      versions: versions.map((v) => ({ ...v, raw_url: `${rawOrigin(cfg)}/raw/${id}/${v.version}` })),
+      versions: versions.map((v) => ({ ...v, raw_url: rawUrl(id, v.version) })),
       comments,
     });
   });
@@ -499,17 +525,14 @@ export function withFrameScript(html: string): string {
 
 export function createRawApp(cfg: Config, store: Store) {
   const app = new Hono();
-  const allowedHosts = new Set([`127.0.0.1:${cfg.rawPort}`, `localhost:${cfg.rawPort}`, `${cfg.host}:${cfg.rawPort}`]);
+  const allowedHosts = new Set(rawHosts(cfg));
   app.onError(onError);
   app.use("*", async (c, next) => {
     if (!allowedHosts.has(c.req.header("host") ?? "")) return c.text("Unknown host", 421);
     await next();
   });
 
-  // The CSP names the frame script by its full URL, so artifacts still cannot
-  // load anything else from this origin.
-  const frameScriptSources = [...allowedHosts].map((host) => `http://${host}${FRAME_SCRIPT_PATH}`).join(" ");
-  const csp = RAW_CSP.replace(/script-src ([^;]*)/, `script-src $1 ${frameScriptSources}`);
+  const csp = rawPageCsp(cfg);
 
   app.get(FRAME_SCRIPT_PATH, async (c) => {
     const body = await readFile(new URL("../public/frame.js", import.meta.url), "utf8");
@@ -520,12 +543,11 @@ export function createRawApp(cfg: Config, store: Store) {
     const { html } = await store.html(paramId(c), paramVersion(c));
     return c.body(withFrameScript(html), 200, {
       "Content-Type": "text/html; charset=utf-8",
-      // Every ancestor in the chain must be allowed: the viewer, and whoever
-      // embeds the viewer.
-      "Content-Security-Policy": `${csp}; ${frameAncestors(cfg, [viewerOrigin(cfg), `http://localhost:${cfg.viewerPort}`])}`,
+      "Content-Security-Policy": csp,
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-      // Versions are immutable.
+      // Versions are immutable. The CSP is cached with them, which is why
+      // raw URLs carry a hash of it (see rawUrlFor).
       "Cache-Control": "private, max-age=31536000, immutable",
     });
   });
