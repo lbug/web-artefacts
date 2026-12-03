@@ -43,7 +43,8 @@ Environment:
   ARTIFACTS_AUTOSTART=0 (the "mcp" command never starts the service),
   ARTIFACTS_FRAME_ANCESTORS (origins that may embed the viewer),
   ARTIFACTS_URL (where the CLI and "mcp" reach the service; default http://host:port),
-  ARTIFACTS_HOST (127.0.0.1; anything but loopback exposes the unauthenticated API)`;
+  ARTIFACTS_HOST (127.0.0.1; anything but loopback exposes the unauthenticated API),
+  ARTIFACTS_CHROME (Chrome or Chromium for screenshots; found automatically, 0 turns them off)`;
 
 function openInBrowser(url: string) {
   const [cmd, args] =
