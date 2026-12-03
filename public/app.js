@@ -88,10 +88,18 @@ async function renderIndex() {
     q: params.get("q") ?? "",
     project: params.has("project") ? projectKey(params.get("project") || null) : ALL,
     page: Math.max(1, Math.floor(Number(params.get("page"))) || 1),
+    archived: params.get("archived") === "1", // show the archived artifacts instead of the others
   };
   const search = h("input", { type: "search", class: "btn search", placeholder: "Search titles and content", value: filter.q, "aria-label": "Search" });
   const projects = h("select", { class: "btn", "aria-label": "Project" });
-  const toolbar = h("div", { class: "toolbar", hidden: true }, search, projects);
+  const archivedBtn = h("button", { class: "btn", "aria-pressed": String(filter.archived), title: "Show the archived artifacts instead of the others", onclick: () => {
+    filter.archived = !filter.archived;
+    filter.page = 1;
+    archivedBtn.setAttribute("aria-pressed", String(filter.archived));
+    updateUrl();
+    refresh();
+  } }, "Archived");
+  const toolbar = h("div", { class: "toolbar", hidden: true }, search, projects, archivedBtn);
   const list = h("div", { class: "gallery" });
   const noMatch = h("div", { class: "empty", hidden: true }, h("p", { class: "muted" }, "No artifacts match the filter."));
   // Built once and only updated, so a live refresh never swaps a button out from under a click.
@@ -100,9 +108,10 @@ async function renderIndex() {
   const next = h("button", { class: "btn", onclick: () => go(1) }, "Next ›");
   const range = h("span", { class: "muted" });
   const pager = h("nav", { class: "pager", hidden: true, "aria-label": "Pages" }, prev, range, next);
+  const sub = h("p", { class: "sub muted" });
   root.replaceChildren(h("main", { class: "index" },
     h("h1", {}, "Artifacts"),
-    h("p", { class: "sub muted" }, "Pages published by your coding agents. New versions show up live."),
+    sub,
     toolbar, list, noMatch, pager));
 
   let items = []; // all artifacts, most recently updated first
@@ -175,6 +184,7 @@ async function renderIndex() {
     if (filter.project === ALL) url.searchParams.delete("project");
     else url.searchParams.set("project", filter.project === NONE ? "" : filter.project.slice(2));
     filter.page > 1 ? url.searchParams.set("page", filter.page) : url.searchParams.delete("page");
+    filter.archived ? url.searchParams.set("archived", "1") : url.searchParams.delete("archived");
     history.replaceState(null, "", url);
   }
 
@@ -214,7 +224,8 @@ async function renderIndex() {
     let result = null;
     if (searchable(q)) {
       try {
-        result = new Map((await api(`/api/search?${new URLSearchParams({ q, limit: PAGE_SIZE })}`)).map((hit) => [hit.id, hit.snippet]));
+        const query = new URLSearchParams({ q, limit: PAGE_SIZE, ...(filter.archived ? { archived: "true" } : {}) });
+        result = new Map((await api(`/api/search?${query}`)).map((hit) => [hit.id, hit.snippet]));
       } catch {} // the title filter still works
     }
     if (seq !== searchSeq) return false;
@@ -223,16 +234,29 @@ async function renderIndex() {
   }
 
   async function refresh() {
-    try { items = await api("/api/artifacts"); } catch (e) { list.replaceChildren(h("div", { class: "error" }, e.message)); return; }
+    const archived = filter.archived;
+    sub.textContent = archived
+      ? "Archived artifacts are hidden from the gallery and from agents. “web-artefacts prune” deletes them for good."
+      : "Pages published by your coding agents. New versions show up live.";
+    let fetched, noToolbar;
+    try {
+      fetched = await api(archived ? "/api/artifacts?archived=true" : "/api/artifacts");
+      // Without active artifacts, the toolbar stays only if there are archived ones to switch to.
+      noToolbar = fetched.length === 0 && !archived && (await api("/api/artifacts?archived=true&limit=1")).length === 0;
+    } catch (e) { list.replaceChildren(h("div", { class: "error" }, e.message)); return; }
+    if (archived !== filter.archived) return; // switched meanwhile; that refresh counts
+    items = fetched;
+    toolbar.hidden = noToolbar;
     await runSearch(); // page text may have changed too
-    toolbar.hidden = items.length === 0;
     if (items.length === 0) {
+      for (const c of cards.values()) thumbResize.unobserve(c.thumb);
       cards.clear();
       noMatch.hidden = true;
       pager.hidden = true;
-      list.replaceChildren(h("div", { class: "empty" },
-        h("p", {}, "No artifacts yet."),
-        h("p", { class: "muted" }, "Ask your agent to publish a page with ", h("code", {}, "publish_artifact"), ".")));
+      list.replaceChildren(h("div", { class: "empty" }, ...(archived
+        ? [h("p", {}, "No archived artifacts.")]
+        : [h("p", {}, "No artifacts yet."),
+          h("p", { class: "muted" }, "Ask your agent to publish a page with ", h("code", {}, "publish_artifact"), ".")])));
       return;
     }
     list.querySelector(".empty, .error")?.remove();
@@ -296,6 +320,7 @@ async function renderViewer(id) {
     widthBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(widths[i][0] === w)));
   }
   const copyBtn = h("button", { class: "btn", title: "Copy a reference to hand to an agent – also in another session", onclick: copyReference }, "⧉ Copy for agent");
+  const archiveBtn = h("button", { class: "btn ghost", onclick: toggleArchived });
   const openBtn = h("a", { class: "btn ghost hide-sm", target: "_blank", rel: "noopener", title: "Open only the artifact in a new tab" }, "↗ Tab");
   const commentsBadge = h("span", { class: "badge" });
   const panelBtn = h("button", { class: "btn", onclick: () => {
@@ -350,8 +375,26 @@ async function renderViewer(id) {
       h("a", { class: "btn ghost", href: "/", title: "All artifacts" }, "←"),
       liveDot, titleEl, errorsEl, versionSelect,
       h("div", { class: "group" }, previewBtn, compareBtn, diffBtn),
-      widthGroup, reloadBtn, openBtn, copyBtn, panelBtn),
+      widthGroup, reloadBtn, openBtn, archiveBtn, copyBtn, panelBtn),
     body));
+
+  // Reversible, so no confirmation: the toast offers to undo it. Not
+  // disabled while busy, since that would take the keyboard focus away.
+  let archiving = false;
+  async function toggleArchived() {
+    if (archiving) return;
+    const archived = !state.meta.archived_at;
+    archiving = true;
+    try {
+      await api(`/api/artifacts/${id}/archive`, { method: "POST", body: JSON.stringify({ archived }) });
+      await loadMeta();
+      toast(archived ? "Archived – hidden from the gallery and from agents" : "Unarchived", archived && { label: "Undo", run: toggleArchived });
+    } catch (e) {
+      toast(`${archived ? "Archiving" : "Unarchiving"} failed: ${e.message}`);
+    } finally {
+      archiving = false;
+    }
+  }
 
   async function copyReference() {
     const v = current();
@@ -746,6 +789,10 @@ async function renderViewer(id) {
     compareBtn.disabled = diffBtn.disabled = m.versions.length < 2;
     const v = m.versions.find((x) => x.version === current());
     openBtn.href = v?.raw_url ?? "#";
+    archiveBtn.textContent = m.archived_at ? "Unarchive" : "Archive";
+    archiveBtn.title = m.archived_at
+      ? `Archived ${ago(m.archived_at)}: hidden from the gallery and from agents. Unarchive brings it back.`
+      : "Hide from the gallery and from agents. A new version brings it back; “web-artefacts prune” deletes archived artifacts for good.";
     forVersion.textContent = `on v${current()}`;
     body.classList.toggle("no-panel", !state.panelOpen);
     panelBtn.setAttribute("aria-pressed", String(state.panelOpen));

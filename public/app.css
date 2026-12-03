@@ -105,7 +105,7 @@ select.btn { padding-right: 8px; }
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
 }
-.topbar .title { font-weight: 600; font-size: 15px; margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; }
+.topbar .title { font-weight: 600; font-size: 15px; margin-right: auto; flex: 1 1 80px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; }
 .topbar .group { display: inline-flex; gap: 0; }
 .topbar .group .btn { border-radius: 0; }
 .topbar .group .btn:first-child { border-radius: 8px 0 0 8px; }
