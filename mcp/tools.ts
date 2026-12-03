@@ -101,8 +101,8 @@ const SCREENSHOT_WIDTHS = { desktop: [1280], mobile: [390], both: [1280, 390], n
 
 const screenshotParams = {
   screenshot: z.enum(["none", "desktop", "mobile", "both"]).optional()
-    .describe("Screenshot(s) of the rendered page: desktop is 1280 px wide, mobile 390 px. Each image costs context (about 1,500 tokens); \"none\" skips them"),
-  full_page: z.boolean().optional().describe("Capture the whole page (up to 4000 px high) instead of the first screen"),
+    .describe("Screenshot(s) of the rendered page: desktop 1280 px, mobile 390 px. Each image costs about 1,500 tokens: the default is enough; add mobile only when the page must work on phones, \"none\" for text-only edits"),
+  full_page: z.boolean().optional().describe("The whole page (up to 4000 px) instead of the first screen; only when the problem may be further down"),
 };
 
 interface Comment {
