@@ -9,7 +9,7 @@ import { CDN_ORIGINS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "../src/allowed
 const ALLOWED = new Set([...CDN_ORIGINS, FONT_STYLE_ORIGIN, FONT_FILE_ORIGIN]);
 const URL_CHARS = String.raw`https?:\/\/[^"'\`\s>)]+`;
 
-// Places where a URL is loaded as a resource (not links, which are fine).
+// Places where a URL is loaded as a resource (not links, which the viewer opens in a new tab after the user confirms).
 const RESOURCE_PATTERNS = [
   new RegExp(String.raw`<(?:script|img|audio|video|source|track|embed)\b[^>]*?\ssrc\s*=\s*["']?(${URL_CHARS})`, "gi"),
   new RegExp(String.raw`<link\b[^>]*?\shref\s*=\s*["']?(${URL_CHARS})`, "gi"),

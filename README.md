@@ -47,7 +47,7 @@ In the feedback loop, the comment panel shows whether the agent is currently wai
 
 **Picking up an artifact in another session:** click "⧉ Copy for agent" in the viewer and paste the reference into the session. The id is also the last path segment of every viewer URL (`/a/<id>`). Or just describe it ("the architecture diagram from last week"): the agent finds it with `search_artifacts`.
 
-**Projects:** every artifact belongs to the project the agent works in: the name of its git repository, else of its working directory. Agents over HTTP, or started in the home or root directory, publish without a project. The gallery filters by project and title, 100 artifacts per page; `list_artifacts` and `search_artifacts` stay within the agent's current project unless asked for all.
+**Projects:** every artifact belongs to the project the agent works in: the name of its git repository, else of its working directory. Agents over HTTP, or started in the home or root directory, publish without a project. The gallery filters by project and title, 100 artifacts per page, and searches page text too for words of 3 or more characters; `list_artifacts` and `search_artifacts` stay within the agent's current project unless asked for all.
 
 **Choices from the page:** artifact code can call `parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*")`. The viewer shows each choice as a removable chip next to the comment box and sends all of them with the user's next comment; nothing is sent without the user. A choice with the same `key` replaces the previous one, choices without a key add up.
 

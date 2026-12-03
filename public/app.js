@@ -72,6 +72,13 @@ function thumbFrame(src) {
 // Project filter values: all projects, artifacts without a project, or one project.
 const ALL = "all", NONE = "none", projectKey = (p) => (p == null ? NONE : `p:${p}`);
 const PAGE_SIZE = 100;
+// A query with a word this long also searches the page text (like /api/search,
+// whose trigram index cannot match shorter words); shorter ones filter titles.
+const MIN_TERM_LENGTH = 3;
+const searchable = (q) => q.split(/\s+/).some((t) => [...t].length >= MIN_TERM_LENGTH);
+
+// A search snippet with its matches («like this») marked.
+const snippetNodes = (text) => text.split(/[«»]/).map((part, i) => (i % 2 ? h("mark", {}, part) : part));
 
 async function renderIndex() {
   document.title = "Artifacts";
@@ -82,12 +89,12 @@ async function renderIndex() {
     project: params.has("project") ? projectKey(params.get("project") || null) : ALL,
     page: Math.max(1, Math.floor(Number(params.get("page"))) || 1),
   };
-  const search = h("input", { type: "search", class: "btn search", placeholder: "Filter by title", value: filter.q, "aria-label": "Filter by title" });
+  const search = h("input", { type: "search", class: "btn search", placeholder: "Search titles and content", value: filter.q, "aria-label": "Search" });
   const projects = h("select", { class: "btn", "aria-label": "Project" });
   const toolbar = h("div", { class: "toolbar", hidden: true }, search, projects);
   const list = h("div", { class: "gallery" });
   const noMatch = h("div", { class: "empty", hidden: true }, h("p", { class: "muted" }, "No artifacts match the filter."));
-  // Built once and only updated, so the 5 s refresh never swaps a button out from under a click.
+  // Built once and only updated, so a live refresh never swaps a button out from under a click.
   const go = (step) => { filter.page += step; render(); updateUrl(); window.scrollTo(0, 0); };
   const prev = h("button", { class: "btn", onclick: () => go(-1) }, "‹ Previous");
   const next = h("button", { class: "btn", onclick: () => go(1) }, "Next ›");
@@ -99,7 +106,8 @@ async function renderIndex() {
     toolbar, list, noMatch, pager));
 
   let items = []; // all artifacts, most recently updated first
-  const cards = new Map(); // id -> { el, version, thumb, meta, badge, title }, for the current page only
+  let hits = null; // full-text search results for filter.q: id -> snippet, best first; null = title filter
+  const cards = new Map(); // id -> { el, version, thumb, meta, badge, title, snippet }, for the current page only
 
   function card(a) {
     const thumb = h("div", { class: "thumb" }, thumbFrame(a.raw_url));
@@ -107,15 +115,21 @@ async function renderIndex() {
     const meta = h("div", { class: "meta" });
     const badge = h("span", { class: "badge", title: "Open comments" });
     const title = h("a", { class: "title", href: `/a/${a.id}` });
-    const el = h("div", { class: "tile" }, thumb, h("div", { class: "info" }, h("div", { class: "row" }, title, badge), meta));
-    return { el, thumb, meta, badge, title, version: a.latest_version };
+    const snippet = h("div", { class: "snippet", hidden: true });
+    const el = h("div", { class: "tile" }, thumb, h("div", { class: "info" }, h("div", { class: "row" }, title, badge), snippet, meta));
+    return { el, thumb, meta, badge, title, snippet, version: a.latest_version };
   }
 
   // Filters all artifacts and shows one page of the matches. Only that page
   // has cards, so thousands of artifacts do not mean thousands of iframes.
+  // Search results fit on one page: the API returns at most PAGE_SIZE.
   function render() {
     const q = filter.q.trim().toLowerCase();
-    const found = items.filter((a) => (filter.project === ALL || projectKey(a.project) === filter.project) && a.title.toLowerCase().includes(q));
+    const inProject = (a) => filter.project === ALL || projectKey(a.project) === filter.project;
+    const byId = new Map(items.map((a) => [a.id, a]));
+    const found = hits
+      ? [...hits.keys()].map((id) => byId.get(id)).filter((a) => a && inProject(a))
+      : items.filter((a) => inProject(a) && a.title.toLowerCase().includes(q));
     const pages = Math.max(1, Math.ceil(found.length / PAGE_SIZE));
     filter.page = Math.min(filter.page, pages);
     const shown = found.slice((filter.page - 1) * PAGE_SIZE, filter.page * PAGE_SIZE);
@@ -138,6 +152,10 @@ async function renderIndex() {
         h("span", { title: fullDate(a.updated_at) }, ` · ${ago(a.updated_at)}`));
       c.badge.textContent = a.open_comments;
       c.badge.hidden = !(a.open_comments > 0);
+      // A match in the title alone comes back as the title: nothing to add.
+      const snippet = hits?.get(a.id);
+      c.snippet.hidden = !snippet || snippet.replace(/[«»]/g, "") === a.title;
+      c.snippet.replaceChildren(...(snippet ? snippetNodes(snippet) : []));
       // Move only cards that are out of place: moving an iframe reloads it.
       if (list.children[i] !== c.el) list.insertBefore(c.el, list.children[i] ?? null);
     });
@@ -161,7 +179,16 @@ async function renderIndex() {
   }
 
   // A new filter starts on the first page.
-  search.addEventListener("input", () => { filter.q = search.value; filter.page = 1; render(); updateUrl(); });
+  // Short queries filter titles right away; longer ones wait for the search,
+  // so the list does not flicker between both while typing.
+  let searchTimer;
+  search.addEventListener("input", () => {
+    filter.q = search.value;
+    filter.page = 1;
+    updateUrl();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => (await runSearch()) && render(), searchable(filter.q) ? 200 : 0);
+  });
   projects.addEventListener("change", () => { filter.project = projects.value; filter.page = 1; render(); updateUrl(); });
 
   // Rebuilds the project options only when the set of projects changed, so an open dropdown is left alone.
@@ -178,8 +205,26 @@ async function renderIndex() {
     projects.value = filter.project;
   }
 
+  // Sets `hits` for the current query. Returns false when a newer search has
+  // started meanwhile, whose result counts instead.
+  let searchSeq = 0;
+  async function runSearch() {
+    const seq = ++searchSeq;
+    const q = filter.q.trim();
+    let result = null;
+    if (searchable(q)) {
+      try {
+        result = new Map((await api(`/api/search?${new URLSearchParams({ q, limit: PAGE_SIZE })}`)).map((hit) => [hit.id, hit.snippet]));
+      } catch {} // the title filter still works
+    }
+    if (seq !== searchSeq) return false;
+    hits = result;
+    return true;
+  }
+
   async function refresh() {
     try { items = await api("/api/artifacts"); } catch (e) { list.replaceChildren(h("div", { class: "error" }, e.message)); return; }
+    await runSearch(); // page text may have changed too
     toolbar.hidden = items.length === 0;
     if (items.length === 0) {
       cards.clear();
@@ -195,7 +240,21 @@ async function renderIndex() {
     render();
   }
   await refresh();
-  setInterval(() => document.visibilityState === "visible" && refresh(), 5000);
+
+  // Live updates: changes to any artifact trigger one re-fetch (a burst of
+  // events, one fetch). If the event stream keeps failing, poll instead.
+  let refreshTimer;
+  const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 300); };
+  const events = new EventSource("/api/events");
+  let failures = 0;
+  events.addEventListener("open", () => { failures = 0; });
+  // "hello" also follows every reconnect: catch up on what was missed.
+  for (const type of ["hello", "created", "version", "comment", "resolved"]) events.addEventListener(type, refreshSoon);
+  events.addEventListener("error", () => {
+    if (events.readyState !== EventSource.CLOSED && ++failures < 3) return;
+    events.close();
+    setInterval(() => document.visibilityState === "visible" && refresh(), 5000);
+  });
 }
 
 // ---------- viewer ----------
@@ -205,7 +264,7 @@ async function renderViewer(id) {
   const state = {
     meta: null,
     version: Number(params.get("v")) || null, // null = follow latest
-    mode: params.get("mode") === "diff" ? "diff" : "preview",
+    mode: ["diff", "compare"].includes(params.get("mode")) ? params.get("mode") : "preview",
     compareTo: null,
     showResolved: store.get("showResolved", "0") === "1",
     panelOpen: store.get("panelOpen", "1") === "1",
@@ -223,8 +282,19 @@ async function renderViewer(id) {
     update();
   } });
   const previewBtn = h("button", { class: "btn", onclick: () => { state.mode = "preview"; update(); } }, "Preview");
+  const compareBtn = h("button", { class: "btn", title: "Two versions side by side", onclick: () => { state.mode = "compare"; update(); } }, "Compare");
   const diffBtn = h("button", { class: "btn", onclick: () => { state.mode = "diff"; update(); } }, "Diff");
-  const reloadBtn = h("button", { class: "btn ghost hide-sm", title: "Reload preview", onclick: () => loadFrame(true) }, "↻");
+  const reloadBtn = h("button", { class: "btn ghost hide-sm", title: "Reload preview", onclick: () => { frameSrc = null; update(); } }, "↻");
+  // Viewport widths for the preview, to check a page at tablet and phone size.
+  const widths = [[0, "Full", "Full width"], [768, "Tablet", "Tablet: 768 px wide"], [390, "Mobile", "Mobile: 390 px wide"]];
+  const widthBtns = widths.map(([w, label, title]) => h("button", { class: "btn", title, onclick: () => setWidth(w) }, label));
+  const widthGroup = h("div", { class: "group hide-sm", role: "group", "aria-label": "Preview width" }, widthBtns);
+  function setWidth(w) {
+    store.set("frameWidth", String(w));
+    stage.style.setProperty("--frame-w", w ? `${w}px` : "100%");
+    stage.classList.toggle("sized", w > 0);
+    widthBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(widths[i][0] === w)));
+  }
   const copyBtn = h("button", { class: "btn", title: "Copy a reference to hand to an agent – also in another session", onclick: copyReference }, "⧉ Copy for agent");
   const openBtn = h("a", { class: "btn ghost hide-sm", target: "_blank", rel: "noopener", title: "Open only the artifact in a new tab" }, "↗ Tab");
   const commentsBadge = h("span", { class: "badge" });
@@ -235,6 +305,8 @@ async function renderViewer(id) {
   } }, "Comments ", commentsBadge);
 
   const stage = h("div", { class: "stage" });
+  const savedWidth = Number(store.get("frameWidth", "0"));
+  setWidth(widths.some(([w]) => w === savedWidth) ? savedWidth : 0);
   const iframe = h("iframe", {
     sandbox: "allow-scripts allow-modals allow-downloads",
     allow: "fullscreen; clipboard-write",
@@ -277,8 +349,8 @@ async function renderViewer(id) {
     h("div", { class: "topbar" },
       h("a", { class: "btn ghost", href: "/", title: "All artifacts" }, "←"),
       liveDot, titleEl, errorsEl, versionSelect,
-      h("div", { class: "group" }, previewBtn, diffBtn),
-      reloadBtn, openBtn, copyBtn, panelBtn),
+      h("div", { class: "group" }, previewBtn, compareBtn, diffBtn),
+      widthGroup, reloadBtn, openBtn, copyBtn, panelBtn),
     body));
 
   async function copyReference() {
@@ -459,7 +531,8 @@ async function renderViewer(id) {
   }
 
   // The preview frame and whether its page (and the frame script) finished loading.
-  const frameEl = () => stage.querySelector("iframe");
+  // The frames of the compare mode sit deeper and are not the preview frame.
+  const frameEl = () => stage.querySelector(":scope > iframe");
   let frameReady = false;
   let frameVersion = null;
   function whenFrameReady(fn) {
@@ -523,10 +596,26 @@ async function renderViewer(id) {
     errorsTimer = setTimeout(flushErrors, 500);
   }
 
+  // A link the user clicked in a page (in any frame on the stage). Opening it
+  // stays the user's decision: a page can send this message on its own, e.g.
+  // to smuggle data out in a URL.
+  function offerLink(href) {
+    let url;
+    try { url = new URL(href); } catch { return; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    toast(h("span", { title: url.href }, "Link to ", h("strong", {}, url.host)),
+      { label: "Open", run: () => window.open(url.href, "_blank", "noopener,noreferrer") });
+  }
+
   window.addEventListener("message", (e) => {
+    const data = e.data ?? {};
+    if (data.type === "web-artefacts:link") {
+      const fromStage = [...stage.querySelectorAll("iframe")].some((f) => e.source === f.contentWindow);
+      if (fromStage && typeof data.href === "string") offerLink(data.href);
+      return;
+    }
     const frame = frameEl();
     if (!frame || e.source !== frame.contentWindow) return;
-    const data = e.data ?? {};
     switch (data.type) {
       case "web-artefacts:choice": {
         if (typeof data.text !== "string" || !data.text.trim()) return;
@@ -561,9 +650,9 @@ async function renderViewer(id) {
   });
 
   let frameSrc = null;
-  function loadFrame(force = false) {
+  function loadFrame() {
     const v = state.meta.versions.find((x) => x.version === current());
-    if (!v || (!force && frameSrc === v.raw_url)) return;
+    if (!v || frameSrc === v.raw_url) return;
     frameSrc = v.raw_url;
     // A fresh element per load keeps the browser history free of iframe entries.
     const frame = iframe.cloneNode();
@@ -584,12 +673,39 @@ async function renderViewer(id) {
     return sourceCache.get(v);
   };
 
-  async function renderDiff() {
-    const newV = current();
+  // The older version that diff and compare show next to `newV`, and a select to pick another one.
+  function olderVersion(newV, rerender) {
     const versions = state.meta.versions.map((x) => x.version);
     const oldV = state.compareTo && state.compareTo < newV ? state.compareTo : versions.find((x) => x < newV);
-    const compareSelect = h("select", { class: "btn", onchange: () => { state.compareTo = Number(compareSelect.value); renderDiff(); } },
+    const select = h("select", { class: "btn", "aria-label": "Older version", onchange: () => { state.compareTo = Number(select.value); rerender(); } },
       versions.filter((x) => x < newV).map((x) => h("option", { value: x, selected: x === oldV }, `v${x}`)));
+    return { oldV, select };
+  }
+
+  // Both versions rendered side by side.
+  function renderCompare() {
+    const newV = current();
+    const { oldV, select } = olderVersion(newV, renderCompare);
+    // Comments and new versions call update(); keep the frames unless the pair changed.
+    const key = `compare:${oldV}:${newV}`;
+    if (frameSrc === key) return;
+    frameSrc = key;
+    if (!oldV) {
+      stage.replaceChildren(h("div", { class: "diff" }, h("div", { class: "same" }, `v${newV} is the first version – nothing to compare.`)));
+      return;
+    }
+    const pane = (version, label) => {
+      const frame = iframe.cloneNode();
+      frame.src = state.meta.versions.find((x) => x.version === version).raw_url;
+      frame.title = `Artifact v${version}`;
+      return h("div", { class: "pane" }, h("div", { class: "label" }, label), frame);
+    };
+    stage.replaceChildren(h("div", { class: "compare" }, pane(oldV, select), pane(newV, h("strong", {}, `v${newV}`))));
+  }
+
+  async function renderDiff() {
+    const newV = current();
+    const { oldV, select: compareSelect } = olderVersion(newV, renderDiff);
     const wrap = h("div", { class: "diff" });
     stage.replaceChildren(wrap);
     frameSrc = null;
@@ -625,8 +741,9 @@ async function renderViewer(id) {
       h("option", { value: v.version, selected: v.version === current() },
         `v${v.version}${v.version === m.latest_version ? " (latest)" : ""} · ${ago(v.created_at)}${v.agent ? ` · ${v.agent}` : ""}`)));
     previewBtn.setAttribute("aria-pressed", String(state.mode === "preview"));
+    compareBtn.setAttribute("aria-pressed", String(state.mode === "compare"));
     diffBtn.setAttribute("aria-pressed", String(state.mode === "diff"));
-    diffBtn.disabled = m.versions.length < 2;
+    compareBtn.disabled = diffBtn.disabled = m.versions.length < 2;
     const v = m.versions.find((x) => x.version === current());
     openBtn.href = v?.raw_url ?? "#";
     forVersion.textContent = `on v${current()}`;
@@ -635,14 +752,15 @@ async function renderViewer(id) {
 
     const url = new URL(location.href);
     following() ? url.searchParams.delete("v") : url.searchParams.set("v", current());
-    state.mode === "diff" ? url.searchParams.set("mode", "diff") : url.searchParams.delete("mode");
+    state.mode !== "preview" ? url.searchParams.set("mode", state.mode) : url.searchParams.delete("mode");
     history.replaceState(null, "", url);
 
-    if (state.mode === "diff" && m.versions.length > 1) {
+    if (state.mode !== "preview" && m.versions.length > 1) {
       if (picking) setPicking(false);
-      renderDiff();
+      state.mode === "diff" ? renderDiff() : renderCompare();
     } else { state.mode = "preview"; loadFrame(); }
     pickBtn.hidden = state.mode !== "preview";
+    widthGroup.hidden = state.mode === "diff";
     renderComments();
   }
 
