@@ -92,6 +92,8 @@ select.btn { padding-right: 8px; }
 .tile .title::after { content: ""; position: absolute; inset: 0; }
 .tile .title:focus-visible { outline: none; }
 .tile .meta { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .snippet { font-size: 12.5px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.tile .snippet mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 2px; }
 .tile .meta .ver { font-family: var(--mono); font-size: 11.5px; background: var(--panel-2); border-radius: 4px; padding: 0 4px; }
 .empty { padding: 40px 24px; text-align: center; background: var(--panel); border: 1px dashed var(--border); border-radius: var(--radius); }
 .empty code { font-family: var(--mono); background: var(--panel-2); padding: 2px 6px; border-radius: 4px; }
