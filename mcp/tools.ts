@@ -13,7 +13,7 @@ export type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
 
 export const SERVER_INSTRUCTIONS = `web-artefacts publishes self-contained HTML pages to a local viewer, where the user looks at them in the browser and can leave comments.
 
-HTML: inline CSS/JS. External scripts, styles and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com or esm.sh; fonts from Google Fonts; your own images as data: URLs or inline SVG. fetch() to other hosts, form targets, cookies and localStorage are blocked. Use library versions you know exist rather than guessing; publish_artifact checks CDN URLs and warns about missing files and blocked hosts.
+HTML: inline CSS/JS. External scripts, styles and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com or esm.sh; fonts from Google Fonts; your own images as data: URLs or inline SVG. fetch() to other hosts, form targets, cookies and localStorage are blocked. Use library versions you know exist rather than guessing; publish_artifact checks CDN URLs and warns about missing files and blocked hosts. Links to other pages open in a new tab after the user confirms.
 
 Saving tokens: write the page to a local file, revise it with small edits and publish it with path. A new version then costs only your edit, not the whole page. Pass html only for one-off pages. Call read_artifact only when you have no local file (e.g. in another session), then save the source to a file and continue with path.
 

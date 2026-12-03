@@ -34,6 +34,28 @@
     report(`Blocked by the viewer's Content Security Policy (${e.effectiveDirective}): ${what}. Allowed are inline code and the CDNs cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com and esm.sh; fetch() to other hosts is not possible.`);
   });
 
+  // ---------- links ----------
+
+  // The sandbox has no popups and the viewer does not let the frame navigate
+  // to other sites, so links would do nothing or break the preview. The
+  // viewer offers to open them in a new tab instead. Same-document anchors
+  // (#section) and downloads work as usual; a page that handles a click itself wins.
+  window.addEventListener("click", (e) => {
+    if (e.defaultPrevented || !(e.target instanceof Element)) return;
+    const link = e.target.closest("a[href], area[href]");
+    if (!link || link.hasAttribute("download")) return;
+    let url;
+    try {
+      url = new URL(link.getAttribute("href"), document.baseURI);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (url.hash && url.href.split("#")[0] === location.href.split("#")[0]) return;
+    e.preventDefault();
+    send({ type: "web-artefacts:link", href: url.href });
+  });
+
   // ---------- pointing at elements ----------
 
   // One box, drawn above the page, marks the element under the pointer (while

@@ -520,10 +520,26 @@ async function renderViewer(id) {
     errorsTimer = setTimeout(flushErrors, 500);
   }
 
+  // A link the user clicked in a page (in any frame on the stage). Opening it
+  // stays the user's decision: a page can send this message on its own, e.g.
+  // to smuggle data out in a URL.
+  function offerLink(href) {
+    let url;
+    try { url = new URL(href); } catch { return; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    toast(h("span", { title: url.href }, "Link to ", h("strong", {}, url.host)),
+      { label: "Open", run: () => window.open(url.href, "_blank", "noopener,noreferrer") });
+  }
+
   window.addEventListener("message", (e) => {
+    const data = e.data ?? {};
+    if (data.type === "web-artefacts:link") {
+      const fromStage = [...stage.querySelectorAll("iframe")].some((f) => e.source === f.contentWindow);
+      if (fromStage && typeof data.href === "string") offerLink(data.href);
+      return;
+    }
     const frame = frameEl();
     if (!frame || e.source !== frame.contentWindow) return;
-    const data = e.data ?? {};
     switch (data.type) {
       case "web-artefacts:choice": {
         if (typeof data.text !== "string" || !data.text.trim()) return;
