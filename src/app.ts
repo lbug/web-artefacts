@@ -12,10 +12,16 @@ import { VERSION } from "./version.ts";
 import { CDN_ORIGINS as CDNS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "./allowed-origins.ts";
 import { MAX_HTML_BYTES, rawOrigin, viewerOrigin, type Config } from "./config.ts";
 import { Presence } from "./presence.ts";
-import { isValidId, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
+import { isValidId, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Answers, type Store } from "./store.ts";
 
 const MAX_WAIT_SECONDS = 600;
 const MAX_SETTLE_SECONDS = 30;
+
+// Answers sent with a comment (public/answers.js applies the same limits in the viewer).
+const MAX_ANSWERS = 50;
+const MAX_ANSWER_KEY = 100;
+const MAX_ANSWER_JSON = 10_000;
+const MAX_ANSWER_LABEL = 2000;
 
 // Artifact HTML may load scripts, styles and fonts only from the allowed
 // origins. Everything else (including arbitrary fetch targets) is blocked, so
@@ -156,6 +162,28 @@ function optAnchor(v: unknown): Anchor | null {
   const { selector, text } = v as Record<string, unknown>;
   const sel = optString(selector, 500);
   return sel ? { selector: sel, text: optString(text, 200) ?? "" } : null;
+}
+
+/** `{ key: { value, label? } }`; null when absent or empty. Throws 400 for anything malformed or too large. */
+function optAnswers(v: unknown): Answers | null {
+  if (v == null) return null;
+  const bad = (message: string) => new HTTPException(400, { message: `Field 'answers': ${message}` });
+  if (typeof v !== "object" || Array.isArray(v)) throw bad("expected an object keyed by question");
+  const entries = Object.entries(v);
+  if (entries.length > MAX_ANSWERS) throw bad(`at most ${MAX_ANSWERS} answers`);
+  const answers: Answers = {};
+  for (const [key, answer] of entries) {
+    if (!key || key.length > MAX_ANSWER_KEY) throw bad(`keys need 1 to ${MAX_ANSWER_KEY} characters`);
+    if (!answer || typeof answer !== "object" || !("value" in answer)) throw bad(`"${key}" needs a value`);
+    const { value, label } = answer as { value: unknown; label?: unknown };
+    const json = JSON.stringify(value);
+    if (json === undefined || value === null) throw bad(`"${key}" needs a JSON value other than null`);
+    if (json.length > MAX_ANSWER_JSON) throw bad(`"${key}" is larger than ${MAX_ANSWER_JSON} characters as JSON`);
+    if (label !== undefined && typeof label !== "string") throw bad(`the label of "${key}" must be text`);
+    const text = optString(label, MAX_ANSWER_LABEL);
+    answers[key] = { value: JSON.parse(json), ...(text ? { label: text } : {}) };
+  }
+  return entries.length ? answers : null;
 }
 
 function onError(err: Error, c: Context) {
@@ -393,7 +421,9 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     const id = paramId(c);
     const body = await jsonBody(c);
     const text = typeof body.body === "string" ? body.body.trim() : "";
-    if (!text) throw new HTTPException(400, { message: "Comment is empty" });
+    // Answers from the page (web-artefacts:answer) may come without any text.
+    const answers = optAnswers(body.answers);
+    if (!text && !answers) throw new HTTPException(400, { message: "Comment is empty" });
     if (text.length > 20_000) throw new HTTPException(413, { message: "Comment is too long" });
     const artifact = await store.get(id);
     const version = Number.isInteger(body.version) ? (body.version as number) : artifact.latest_version;
@@ -408,6 +438,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
       anchor: optAnchor(body.anchor),
       // The comments an agent's note answers (resolve_comments).
       replyTo: Array.isArray(body.reply_to) ? body.reply_to.filter((x): x is number => Number.isInteger(x)) : null,
+      answers,
     });
     bus.emit(id, { type: "comment", commentId: comment.id });
     return c.json(comment, 201);
