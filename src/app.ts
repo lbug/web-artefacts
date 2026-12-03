@@ -200,6 +200,7 @@ const PUBLIC_FILES: Record<string, string> = {
   "app.js": "text/javascript; charset=utf-8",
   "app.css": "text/css; charset=utf-8",
   "diff.js": "text/javascript; charset=utf-8",
+  "answers.js": "text/javascript; charset=utf-8",
 };
 
 export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = new Presence()) {
