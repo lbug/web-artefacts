@@ -205,7 +205,7 @@ async function renderViewer(id) {
   const state = {
     meta: null,
     version: Number(params.get("v")) || null, // null = follow latest
-    mode: params.get("mode") === "diff" ? "diff" : "preview",
+    mode: ["diff", "compare"].includes(params.get("mode")) ? params.get("mode") : "preview",
     compareTo: null,
     showResolved: store.get("showResolved", "0") === "1",
     panelOpen: store.get("panelOpen", "1") === "1",
@@ -223,8 +223,19 @@ async function renderViewer(id) {
     update();
   } });
   const previewBtn = h("button", { class: "btn", onclick: () => { state.mode = "preview"; update(); } }, "Preview");
+  const compareBtn = h("button", { class: "btn", title: "Two versions side by side", onclick: () => { state.mode = "compare"; update(); } }, "Compare");
   const diffBtn = h("button", { class: "btn", onclick: () => { state.mode = "diff"; update(); } }, "Diff");
-  const reloadBtn = h("button", { class: "btn ghost hide-sm", title: "Reload preview", onclick: () => loadFrame(true) }, "↻");
+  const reloadBtn = h("button", { class: "btn ghost hide-sm", title: "Reload preview", onclick: () => { frameSrc = null; update(); } }, "↻");
+  // Viewport widths for the preview, to check a page at tablet and phone size.
+  const widths = [[0, "Full", "Full width"], [768, "Tablet", "Tablet: 768 px wide"], [390, "Mobile", "Mobile: 390 px wide"]];
+  const widthBtns = widths.map(([w, label, title]) => h("button", { class: "btn", title, onclick: () => setWidth(w) }, label));
+  const widthGroup = h("div", { class: "group hide-sm", role: "group", "aria-label": "Preview width" }, widthBtns);
+  function setWidth(w) {
+    store.set("frameWidth", String(w));
+    stage.style.setProperty("--frame-w", w ? `${w}px` : "100%");
+    stage.classList.toggle("sized", w > 0);
+    widthBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(widths[i][0] === w)));
+  }
   const copyBtn = h("button", { class: "btn", title: "Copy a reference to hand to an agent – also in another session", onclick: copyReference }, "⧉ Copy for agent");
   const openBtn = h("a", { class: "btn ghost hide-sm", target: "_blank", rel: "noopener", title: "Open only the artifact in a new tab" }, "↗ Tab");
   const commentsBadge = h("span", { class: "badge" });
@@ -235,6 +246,8 @@ async function renderViewer(id) {
   } }, "Comments ", commentsBadge);
 
   const stage = h("div", { class: "stage" });
+  const savedWidth = Number(store.get("frameWidth", "0"));
+  setWidth(widths.some(([w]) => w === savedWidth) ? savedWidth : 0);
   const iframe = h("iframe", {
     sandbox: "allow-scripts allow-modals allow-downloads",
     allow: "fullscreen; clipboard-write",
@@ -277,8 +290,8 @@ async function renderViewer(id) {
     h("div", { class: "topbar" },
       h("a", { class: "btn ghost", href: "/", title: "All artifacts" }, "←"),
       liveDot, titleEl, errorsEl, versionSelect,
-      h("div", { class: "group" }, previewBtn, diffBtn),
-      reloadBtn, openBtn, copyBtn, panelBtn),
+      h("div", { class: "group" }, previewBtn, compareBtn, diffBtn),
+      widthGroup, reloadBtn, openBtn, copyBtn, panelBtn),
     body));
 
   async function copyReference() {
@@ -456,7 +469,8 @@ async function renderViewer(id) {
   }
 
   // The preview frame and whether its page (and the frame script) finished loading.
-  const frameEl = () => stage.querySelector("iframe");
+  // The frames of the compare mode sit deeper and are not the preview frame.
+  const frameEl = () => stage.querySelector(":scope > iframe");
   let frameReady = false;
   let frameVersion = null;
   function whenFrameReady(fn) {
@@ -574,9 +588,9 @@ async function renderViewer(id) {
   });
 
   let frameSrc = null;
-  function loadFrame(force = false) {
+  function loadFrame() {
     const v = state.meta.versions.find((x) => x.version === current());
-    if (!v || (!force && frameSrc === v.raw_url)) return;
+    if (!v || frameSrc === v.raw_url) return;
     frameSrc = v.raw_url;
     // A fresh element per load keeps the browser history free of iframe entries.
     const frame = iframe.cloneNode();
@@ -597,12 +611,39 @@ async function renderViewer(id) {
     return sourceCache.get(v);
   };
 
-  async function renderDiff() {
-    const newV = current();
+  // The older version that diff and compare show next to `newV`, and a select to pick another one.
+  function olderVersion(newV, rerender) {
     const versions = state.meta.versions.map((x) => x.version);
     const oldV = state.compareTo && state.compareTo < newV ? state.compareTo : versions.find((x) => x < newV);
-    const compareSelect = h("select", { class: "btn", onchange: () => { state.compareTo = Number(compareSelect.value); renderDiff(); } },
+    const select = h("select", { class: "btn", "aria-label": "Older version", onchange: () => { state.compareTo = Number(select.value); rerender(); } },
       versions.filter((x) => x < newV).map((x) => h("option", { value: x, selected: x === oldV }, `v${x}`)));
+    return { oldV, select };
+  }
+
+  // Both versions rendered side by side.
+  function renderCompare() {
+    const newV = current();
+    const { oldV, select } = olderVersion(newV, renderCompare);
+    // Comments and new versions call update(); keep the frames unless the pair changed.
+    const key = `compare:${oldV}:${newV}`;
+    if (frameSrc === key) return;
+    frameSrc = key;
+    if (!oldV) {
+      stage.replaceChildren(h("div", { class: "diff" }, h("div", { class: "same" }, `v${newV} is the first version – nothing to compare.`)));
+      return;
+    }
+    const pane = (version, label) => {
+      const frame = iframe.cloneNode();
+      frame.src = state.meta.versions.find((x) => x.version === version).raw_url;
+      frame.title = `Artifact v${version}`;
+      return h("div", { class: "pane" }, h("div", { class: "label" }, label), frame);
+    };
+    stage.replaceChildren(h("div", { class: "compare" }, pane(oldV, select), pane(newV, h("strong", {}, `v${newV}`))));
+  }
+
+  async function renderDiff() {
+    const newV = current();
+    const { oldV, select: compareSelect } = olderVersion(newV, renderDiff);
     const wrap = h("div", { class: "diff" });
     stage.replaceChildren(wrap);
     frameSrc = null;
@@ -638,8 +679,9 @@ async function renderViewer(id) {
       h("option", { value: v.version, selected: v.version === current() },
         `v${v.version}${v.version === m.latest_version ? " (latest)" : ""} · ${ago(v.created_at)}${v.agent ? ` · ${v.agent}` : ""}`)));
     previewBtn.setAttribute("aria-pressed", String(state.mode === "preview"));
+    compareBtn.setAttribute("aria-pressed", String(state.mode === "compare"));
     diffBtn.setAttribute("aria-pressed", String(state.mode === "diff"));
-    diffBtn.disabled = m.versions.length < 2;
+    compareBtn.disabled = diffBtn.disabled = m.versions.length < 2;
     const v = m.versions.find((x) => x.version === current());
     openBtn.href = v?.raw_url ?? "#";
     forVersion.textContent = `on v${current()}`;
@@ -648,14 +690,15 @@ async function renderViewer(id) {
 
     const url = new URL(location.href);
     following() ? url.searchParams.delete("v") : url.searchParams.set("v", current());
-    state.mode === "diff" ? url.searchParams.set("mode", "diff") : url.searchParams.delete("mode");
+    state.mode !== "preview" ? url.searchParams.set("mode", state.mode) : url.searchParams.delete("mode");
     history.replaceState(null, "", url);
 
-    if (state.mode === "diff" && m.versions.length > 1) {
+    if (state.mode !== "preview" && m.versions.length > 1) {
       if (picking) setPicking(false);
-      renderDiff();
+      state.mode === "diff" ? renderDiff() : renderCompare();
     } else { state.mode = "preview"; loadFrame(); }
     pickBtn.hidden = state.mode !== "preview";
+    widthGroup.hidden = state.mode === "diff";
     renderComments();
   }
 
