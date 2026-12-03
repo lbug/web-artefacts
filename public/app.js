@@ -357,6 +357,16 @@ async function renderViewer(id) {
   const sendBtn = h("button", { class: "btn primary", onclick: sendFeedback }, "Send");
   // Sits on the preview, where the user wants to point.
   const pickBtn = h("button", { class: "pick", "aria-pressed": "false", title: "Attach a part of the page to your comment", onclick: togglePicking }, "Point at element");
+  const drawBtn = h("button", { class: "pick draw", title: "Draw boxes and arrows over the page for your comment", onclick: startDrawing }, "Draw");
+  const toolBtns = [["rect", "Box", "R"], ["arrow", "Arrow", "A"]].map(([tool, label, key]) =>
+    h("button", { class: "btn", "aria-pressed": "false", "aria-keyshortcuts": key, title: `${label} (${key})`, onclick: () => setTool(tool) }, label));
+  const drawBar = h("div", { class: "draw-bar", role: "toolbar", "aria-label": "Drawing", hidden: true },
+    h("span", { class: "muted" }, "Drag over the page"),
+    h("div", { class: "group" }, toolBtns),
+    h("button", { class: "btn", "aria-keyshortcuts": "Control+Z", title: `Undo (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"}+Z)`, onclick: () => undoShape() }, "Undo"),
+    h("button", { class: "btn", "aria-keyshortcuts": "Escape", title: "Cancel (Esc)", onclick: () => stopDrawing() }, "Cancel"),
+    h("button", { class: "btn primary", "aria-keyshortcuts": "Enter", title: "Attach to your comment (Enter)", onclick: () => finishDrawing() }, "Done"));
+  const previewTools = h("div", { class: "preview-tools" }, drawBar, drawBtn, pickBtn);
   const errorsEl = h("span", { class: "errors", hidden: true });
   textarea.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return;
@@ -369,7 +379,7 @@ async function renderViewer(id) {
     commentsList,
     h("div", { class: "composer" }, agentStatus, choicesEl, textarea, h("div", { class: "row" }, "As", nameInput, forVersion, addBtn, sendBtn)));
 
-  const body = h("div", { class: "body" }, h("div", { class: "stage-wrap" }, stage, pickBtn), panel);
+  const body = h("div", { class: "body" }, h("div", { class: "stage-wrap" }, stage, previewTools), panel);
   root.replaceChildren(h("div", { class: "viewer" },
     h("div", { class: "topbar" },
       h("a", { class: "btn ghost", href: "/", title: "All artifacts" }, "←"),
@@ -459,10 +469,12 @@ async function renderViewer(id) {
     const text = textarea.value.trim();
     if (!text && choices.size === 0) return null;
     const body = [[...choices.values()].map((c) => `- ${c}`).join("\n"), text].filter(Boolean).join("\n\n");
-    const draft = { body, anchor, version: current() };
+    // A drawing belongs to the version it was drawn on (the API ignores its `version` field).
+    const draft = { body, anchor, annotation, version: annotation?.version ?? current() };
     textarea.value = "";
     choices.clear();
     anchor = null;
+    annotation = null;
     renderChoices();
     return draft;
   }
@@ -483,6 +495,7 @@ async function renderViewer(id) {
     saveDrafts();
     textarea.value = draft.body;
     anchor = draft.anchor;
+    annotation = draft.annotation ?? null;
     renderChoices();
     renderComments();
     textarea.focus();
@@ -503,8 +516,8 @@ async function renderViewer(id) {
     try {
       // One by one, so a failure keeps exactly the drafts that were not sent.
       while (drafts.length > 0) {
-        const { body, anchor, version } = drafts[0];
-        await api(`/api/artifacts/${id}/comments`, { method: "POST", body: JSON.stringify({ body, anchor, version, author: nameInput.value.trim() || "User" }) });
+        const { body, anchor, annotation, version } = drafts[0];
+        await api(`/api/artifacts/${id}/comments`, { method: "POST", body: JSON.stringify({ body, anchor, annotation, version, author: nameInput.value.trim() || "User" }) });
         drafts.shift();
         saveDrafts();
       }
@@ -536,12 +549,14 @@ async function renderViewer(id) {
       commentsList.replaceChildren(all.length
         ? h("div", { class: "none" }, "All resolved.")
         : h("div", { class: "none" }, "No comments yet. Write below what the agent should change.",
-          h("p", { class: "tip" }, "Tip: “Point at element” at the bottom right of the preview attaches a part of the page to your comment, so the agent knows what you mean. With “Add” you collect several comments and send them together.")));
+          h("p", { class: "tip" }, "Tip: “Point at element” at the bottom right of the preview attaches a part of the page to your comment, so the agent knows what you mean; with “Draw” you mark it with boxes and arrows. With “Add” you collect several comments and send them together.")));
       return;
     }
     const atBottom = commentsList.scrollHeight - commentsList.scrollTop - commentsList.clientHeight < 40;
     const versionButton = (version) => h("button", { class: "ver", title: "View this version", onclick: () => { state.version = version === state.meta.latest_version ? null : version; update(); } }, `v${version}`);
-    const anchorButton = (c) => c.anchor && h("button", { class: "anchor", title: `Show in the page: ${c.anchor.selector}`, onclick: () => showAnchor(c) }, `⌖ ${anchorLabel(c.anchor)}`);
+    const anchorButton = (c) => [
+      c.anchor && h("button", { class: "anchor", title: `Show in the page: ${c.anchor.selector}`, onclick: () => showAnchor(c) }, `⌖ ${anchorLabel(c.anchor)}`),
+      c.annotation && h("button", { class: "anchor", title: "Show the drawing over the page", onclick: () => showDrawing(c.annotation, c.version) }, `✎ ${drawingLabel(c.annotation)}`)];
     commentsList.replaceChildren(
       ...shown.map((c) => h("div", { class: `comment${c.source === "agent" ? " agent" : ""}${c.resolved_at && c !== latestReply ? " resolved" : ""}` },
         h("div", { class: "head" },
@@ -591,10 +606,14 @@ async function renderViewer(id) {
   const anchorLabel = (a) => (a.text ? `“${a.text.length > 40 ? `${a.text.slice(0, 40)}…` : a.text}”` : a.selector.split(" > ").pop());
   const chip = (label, attrs, onRemove) => h("span", { class: "chip", ...attrs }, label,
     h("button", { title: "Remove", "aria-label": `Remove "${label}"`, onclick: onRemove }, "×"));
+  // The drawing the next comment carries (see startDrawing), with the version it was drawn on.
+  let annotation = null;
+  const drawingLabel = (a) => `Drawing · ${a.shapes.length} ${a.shapes.length === 1 ? "shape" : "shapes"}`;
   function renderChoices() {
-    choicesEl.hidden = choices.size === 0 && !anchor;
+    choicesEl.hidden = choices.size === 0 && !anchor && !annotation;
     choicesEl.replaceChildren(
       ...(anchor ? [chip(`⌖ ${anchorLabel(anchor)}`, { class: "chip anchor", title: anchor.selector }, () => { anchor = null; renderChoices(); })] : []),
+      ...(annotation ? [chip(`✎ ${drawingLabel(annotation)}`, { class: "chip anchor", title: "Attached to your comment" }, () => { annotation = null; renderChoices(); })] : []),
       ...[...choices].map(([key, text]) => chip(text, {}, () => { choices.delete(key); renderChoices(); })));
   }
   function openPanel() {
@@ -630,6 +649,7 @@ async function renderViewer(id) {
       return;
     }
     if (state.mode !== "preview") { state.mode = "preview"; update(); }
+    stopDrawing();
     setPicking(true);
     whenFrameReady((w) => w.postMessage({ type: "web-artefacts:pick" }, "*"));
   }
@@ -639,6 +659,168 @@ async function renderViewer(id) {
     const version = c.version === state.meta.latest_version ? null : c.version;
     if (state.version !== version || state.mode !== "preview") { state.version = version; state.mode = "preview"; update(); }
     whenFrameReady((w) => w.postMessage({ type: "web-artefacts:highlight", selector: c.anchor.selector }, "*"));
+  }
+
+  // Drawing: boxes and arrows over the preview. The viewer cannot see into the
+  // frame, so a drawing keeps its shapes normalized to the frame's viewport,
+  // with the viewport's size and the page's scroll position (from the frame
+  // script); the service renders them onto a screenshot for the agent.
+  const SHAPE_COLOR = "#e5484d"; // as in src/screenshots.ts
+  const svg = (tag, attrs = {}) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  // Draws normalized shapes into `layer`, an SVG of w × hgt px over the frame.
+  function renderShapes(layer, shapes, frame, w, hgt) {
+    for (const [k, v] of Object.entries({ left: frame.offsetLeft, top: frame.offsetTop })) layer.style.setProperty(k, `${v}px`);
+    Object.entries({ width: w, height: hgt, viewBox: `0 0 ${w} ${hgt}` }).forEach(([k, v]) => layer.setAttribute(k, v));
+    const marker = svg("marker", { id: "draw-head", viewBox: "0 0 10 10", refX: 8, refY: 5, markerWidth: 5, markerHeight: 5, orient: "auto-start-reverse" });
+    marker.append(svg("path", { d: "M0 0L10 5L0 10z", fill: SHAPE_COLOR }));
+    const defs = svg("defs");
+    defs.append(marker);
+    const stroke = { fill: "none", stroke: SHAPE_COLOR, "stroke-width": 3, "stroke-linecap": "round" };
+    layer.replaceChildren(defs, ...shapes.map((s) => s.type === "rect"
+      ? svg("rect", { ...stroke, x: s.x * w, y: s.y * hgt, width: s.w * w, height: s.h * hgt, rx: 4 })
+      : svg("line", { ...stroke, x1: s.x1 * w, y1: s.y1 * hgt, x2: s.x2 * w, y2: s.y2 * hgt, "marker-end": "url(#draw-head)" })));
+    if (!layer.isConnected) stage.append(layer);
+  }
+
+  let drawTool = "rect";
+  let drawing = null; // { layer, frame, version, shapes, start, preview } while the user draws
+  function setTool(tool) {
+    drawTool = tool;
+    toolBtns.forEach((b, i) => b.setAttribute("aria-pressed", String(["rect", "arrow"][i] === tool)));
+  }
+  setTool(drawTool);
+  const redraw = () => drawing && renderShapes(drawing.layer, [...drawing.shapes, drawing.preview].filter(Boolean), drawing.frame, drawing.frame.clientWidth, drawing.frame.clientHeight);
+  window.addEventListener("resize", redraw);
+
+  function startDrawing() {
+    if (drawing) return;
+    if (picking) togglePicking();
+    if (state.mode !== "preview") { state.mode = "preview"; update(); }
+    hideDrawing();
+    const frame = frameEl();
+    if (!frame) return;
+    const layer = svg("svg", { class: "draw-layer editing", role: "img", "aria-label": "Drawing over the page" });
+    drawing = { layer, frame, version: frameVersion, shapes: [], start: null, preview: null };
+    const point = (e) => {
+      const r = layer.getBoundingClientRect();
+      return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+    };
+    const shapeTo = ([x1, y1], [x2, y2]) => drawTool === "rect"
+      ? { type: "rect", x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) }
+      : { type: "arrow", x1, y1, x2, y2 };
+    layer.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      layer.setPointerCapture(e.pointerId);
+      drawing.start = point(e);
+    });
+    layer.addEventListener("pointermove", (e) => {
+      if (!drawing?.start) return;
+      drawing.preview = shapeTo(drawing.start, point(e));
+      redraw();
+    });
+    layer.addEventListener("pointerup", (e) => {
+      if (!drawing?.start) return;
+      const [x, y] = point(e);
+      const [dx, dy] = [(x - drawing.start[0]) * frame.clientWidth, (y - drawing.start[1]) * frame.clientHeight];
+      // A click or a tiny drag is no shape.
+      if (Math.hypot(dx, dy) >= 8) drawing.shapes.push(shapeTo(drawing.start, [x, y]));
+      drawing.start = drawing.preview = null;
+      redraw();
+    });
+    redraw();
+    drawBar.hidden = false;
+    drawBtn.hidden = pickBtn.hidden = true;
+    toolBtns[drawTool === "rect" ? 0 : 1].focus();
+  }
+
+  function undoShape() {
+    drawing?.shapes.pop();
+    redraw();
+  }
+
+  function stopDrawing() {
+    if (!drawing) return;
+    drawing.layer.remove();
+    drawing = null;
+    drawBar.hidden = true;
+    drawBtn.hidden = pickBtn.hidden = false;
+  }
+
+  // Attaches the drawing to the composer, with the scroll position and the
+  // element under each box's center and each arrow's tip.
+  async function finishDrawing() {
+    if (!drawing) return;
+    const { frame, version, shapes } = drawing;
+    const [w, hgt] = [frame.clientWidth, frame.clientHeight];
+    stopDrawing();
+    if (shapes.length === 0) return;
+    const points = shapes.map((s) => (s.type === "rect" ? [(s.x + s.w / 2) * w, (s.y + s.h / 2) * hgt] : [s.x2 * w, s.y2 * hgt]));
+    const probe = await probeFrame(frame, points);
+    annotation = {
+      version, width: w, height: hgt, scroll: probe?.scroll ?? { x: 0, y: 0 },
+      shapes: shapes.map((s, i) => (probe?.elements?.[i] ? { ...s, element: probe.elements[i] } : s)),
+    };
+    renderChoices();
+    openPanel();
+    textarea.focus();
+  }
+
+  // Asks the frame script for the scroll position and the elements at `points`; null if it does not answer.
+  function probeFrame(frame, points) {
+    return new Promise((resolve) => {
+      const done = (value) => {
+        clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(value);
+      };
+      const onMessage = (e) => e.source === frame.contentWindow && e.data?.type === "web-artefacts:probed" && done(e.data);
+      const timer = setTimeout(() => done(null), 1000);
+      window.addEventListener("message", onMessage);
+      frame.contentWindow?.postMessage({ type: "web-artefacts:probe", points }, "*");
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (!drawing || e.altKey) return;
+    const key = e.key.toLowerCase();
+    const mod = e.ctrlKey || e.metaKey;
+    if (key === "escape") stopDrawing();
+    else if (key === "enter" && !(e.target instanceof HTMLButtonElement)) finishDrawing();
+    else if (key === "z" && mod) undoShape();
+    else if ((key === "r" || key === "a") && !mod) setTool(key === "r" ? "rect" : "arrow");
+    else return;
+    e.preventDefault();
+  });
+
+  // Shows a comment's drawing over the version it was drawn on, scrolled to
+  // where it was drawn, for a few seconds (like an anchor's highlight).
+  let shown = null;
+  let shownTimer;
+  function hideDrawing() {
+    clearTimeout(shownTimer);
+    shown?.remove();
+    shown = null;
+  }
+  function showDrawing(a, version) {
+    stopDrawing();
+    const v = version === state.meta.latest_version ? null : version;
+    if (state.version !== v || state.mode !== "preview") { state.version = v; state.mode = "preview"; update(); }
+    // Pages lay out by width: use the preview width it was drawn at, if it is one of them.
+    if (widths.some(([w]) => w > 0 && w === a.width)) setWidth(a.width);
+    whenFrameReady((win) => {
+      const frame = frameEl();
+      if (!frame) return;
+      win.postMessage({ type: "web-artefacts:scroll-to", x: a.scroll.x, y: a.scroll.y }, "*");
+      if (Math.abs(frame.clientWidth - a.width) > 2) toast(`Drawn at ${a.width} px wide, the preview is ${frame.clientWidth} px: the page may be laid out differently`);
+      hideDrawing();
+      shown = svg("svg", { class: "draw-layer shown", "aria-hidden": "true" });
+      renderShapes(shown, a.shapes, frame, a.width, a.height);
+      shownTimer = setTimeout(hideDrawing, 5000);
+    });
   }
 
   // Errors the frame script reports are shown here and sent to the API, where
@@ -738,6 +920,8 @@ async function renderViewer(id) {
     frameErrors = [];
     renderErrors();
     setPicking(false);
+    stopDrawing();
+    hideDrawing();
     stage.replaceChildren(frame);
   }
 
@@ -835,9 +1019,10 @@ async function renderViewer(id) {
 
     if (state.mode !== "preview" && m.versions.length > 1) {
       if (picking) setPicking(false);
+      stopDrawing();
       state.mode === "diff" ? renderDiff() : renderCompare();
     } else { state.mode = "preview"; loadFrame(); }
-    pickBtn.hidden = state.mode !== "preview";
+    previewTools.hidden = state.mode !== "preview";
     widthGroup.hidden = state.mode === "diff";
     renderComments();
     reportPresence();

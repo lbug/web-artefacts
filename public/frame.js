@@ -176,11 +176,26 @@
     step();
   }
 
+  // ---------- drawing ----------
+
+  // The viewer draws over the frame. For a finished drawing it asks for the
+  // scroll position and the element at each shape's point; to show a drawing
+  // again, it scrolls the page back to where it was drawn.
+  function probe(points) {
+    const elements = points.map(([x, y]) => {
+      const el = document.elementFromPoint(Number(x), Number(y));
+      return el && el !== document.documentElement && el !== document.body ? { selector: selectorFor(el), text: textOf(el) } : null;
+    });
+    send({ type: "web-artefacts:probed", scroll: { x: Math.round(scrollX), y: Math.round(scrollY) }, elements });
+  }
+
   window.addEventListener("message", (e) => {
     if (e.source !== window.parent) return;
-    const { type, selector } = e.data ?? {};
+    const { type, selector, points, x, y } = e.data ?? {};
     if (type === "web-artefacts:pick") startPicking();
     else if (type === "web-artefacts:pick-cancel") stopPicking();
     else if (type === "web-artefacts:highlight" && typeof selector === "string") highlight(selector);
+    else if (type === "web-artefacts:probe" && Array.isArray(points)) probe(points.slice(0, 20));
+    else if (type === "web-artefacts:scroll-to") window.scrollTo({ left: Number(x) || 0, top: Number(y) || 0, behavior: "instant" });
   });
 })();
