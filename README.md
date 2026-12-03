@@ -49,6 +49,8 @@ In the feedback loop, the comment panel shows whether the agent is currently wai
 
 **Projects:** every artifact belongs to the project the agent works in: the name of its git repository, else of its working directory. Agents over HTTP, or started in the home or root directory, publish without a project. The gallery filters by project and title, 100 artifacts per page, and searches page text too for words of 3 or more characters; `list_artifacts` and `search_artifacts` stay within the agent's current project unless asked for all.
 
+**Archiving and cleaning up:** "Archive" in the viewer's top bar hides an artifact from the gallery, from `list_artifacts` and `search_artifacts`, and from the agents' notes about open comments and errors. It still opens by its URL, "Unarchive" brings it back, and so does a new version the agent publishes. The "Archived" button in the gallery shows the archived artifacts instead of the others. Every version keeps a full copy of the page, so to free the space, `npx web-artefacts prune` deletes archived artifacts for good, with all their versions, comments and errors: without `--yes` it only lists what it would delete, `--older-than <days>` keeps the recently archived ones. Agents have no tool to archive or delete anything.
+
 **Choices from the page:** artifact code can call `parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*")`. The viewer shows each choice as a removable chip next to the comment box and sends all of them with the user's next comment; nothing is sent without the user. A choice with the same `key` replaces the previous one, choices without a key add up.
 
 MCP tools cannot notify the agent on their own. Every tool result therefore ends with a note when an artifact of the agent's current project has open comments or browser errors on its latest version. Agents without a project (e.g. over HTTP) see these notes for artifacts updated or commented on within the last 24 hours.
@@ -72,11 +74,13 @@ Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
 ## Commands
 
 ```
-npx web-artefacts status     # is the service running? URLs, data directory, log
+npx web-artefacts status     # is the service running? URLs, data directory, log, sizes
 npx web-artefacts open [id]  # open the gallery or one artifact in the browser
 npx web-artefacts start      # start the service in the background
 npx web-artefacts stop       # stop the service
 npx web-artefacts serve      # run the service in the foreground (e.g. under systemd)
+npx web-artefacts prune [--older-than <days>] [--yes]
+                             # delete archived artifacts for good; without --yes only list them
 ```
 
 Data lives in `~/.local/share/web-artefacts` (SQLite plus HTML files). Settings via environment variables:
@@ -98,6 +102,7 @@ For tools that show sessions of agents, e.g. a terminal cockpit:
 - When the agent runs with `COCKPIT_SESSION` in its environment, the stdio MCP server stores it with every version it publishes (`latest_session`). `GET /api/artifacts?session=<id>` lists the artifacts a session worked on.
 - `GET /api/events` is a server-sent event stream for all artifacts: `created`, `version`, `comment`, `resolved`, `listening` (an agent starts or stops waiting for comments) and `errors`. Each event carries the artifact's current state, including `latest_session`, `url` and `listening`.
 - `ARTIFACTS_FRAME_ANCESTORS` lets such a tool embed the viewer page in an iframe.
+- `POST /api/artifacts/<id>/archive` with `{"archived": true}` or `false` archives or unarchives an artifact. `GET /api/artifacts` and `GET /api/search` leave archived artifacts out; with `archived=true` they return only those. `DELETE /api/artifacts/<id>` deletes an archived artifact for good (`409` for active ones); `prune` uses it.
 
 If the viewer should be reachable right after a reboot, before any agent starts it, run `web-artefacts serve` as a service. A systemd example is in `deploy/web-artefacts.service`.
 
@@ -108,7 +113,7 @@ When `npx` picks up a newer version, the MCP server replaces an older background
 - Artifact HTML runs in `<iframe sandbox="allow-scripts">` on its own origin (port 4401). It cannot reach the viewer, the API, cookies or localStorage.
 - CSP on raw responses: scripts and styles inline or from cdnjs, jsDelivr, unpkg and esm.sh; fonts from Google Fonts; network access only to these CDNs; no form targets.
 - The service binds to 127.0.0.1 by default, checks the `Host` header (DNS rebinding) and rejects state-changing requests from foreign origins (CSRF). This keeps web pages in your browser out.
-- There is no authentication beyond that. Anything that can open a connection to the port can use the HTTP API and `/mcp` without a token: other users on the same machine, and containers or sandboxed agents that reach the host's loopback interface. They can list, search and read all artifacts and comments, publish new artifacts and versions, and write and resolve comments.
+- There is no authentication beyond that. Anything that can open a connection to the port can use the HTTP API and `/mcp` without a token: other users on the same machine, and containers or sandboxed agents that reach the host's loopback interface. They can list, search and read all artifacts and comments, publish new artifacts and versions, write and resolve comments, archive artifacts and delete archived ones.
 - `publish_artifact` with `path` reads the file on the machine the service (HTTP) or the MCP server (stdio) runs on. It accepts only regular files whose name ends in `.html` or `.htm`, also after resolving symlinks, of at most 10 MB. Over `/mcp`, anyone who can reach the port can therefore read such files that the service's user can read.
 - `ARTIFACTS_HOST` with an address other than loopback (e.g. `0.0.0.0`) makes all of this reachable from the network. Use it only on a network you trust completely.
 
@@ -116,7 +121,7 @@ When `npx` picks up a newer version, the MCP server replaces an older background
 
 ```sh
 npm install
-npm test               # API, isolation and MCP end-to-end tests
+npm test               # API, isolation, CLI and MCP end-to-end tests
 npm run typecheck
 npm run dev            # service from src/ with --watch
 npm run build          # bundles everything into dist/cli.js (also runs before npm pack/publish)
