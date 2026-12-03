@@ -24,9 +24,9 @@ class FakeScreenshots extends Screenshots {
   }
 }
 
-function setup(screenshots: Screenshots, ports = { viewerPort: 4400, rawPort: 4401 }) {
+function setup(screenshots: Screenshots, overrides: Partial<Config> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "artefacts-shots-"));
-  const cfg: Config = { host: "127.0.0.1", ...ports, dataDir, frameAncestors: [] };
+  const cfg: Config = { host: "127.0.0.1", viewerPort: 4400, rawPort: 4401, dataDir, frameAncestors: [], ...overrides };
   const store = new Store(openSql(dataDir), fileBlobs(dataDir));
   const viewer = createViewerApp(cfg, store, new Bus(), new Presence(), screenshots);
   const raw = createRawApp(cfg, store);
@@ -141,6 +141,14 @@ test("drawings are stored with the comment, cleaned up and validated", async () 
   assert.equal((await call(`/api/artifacts/${a.id}/comments/${plain.id}/screenshot`)).status, 404);
   const b = await (await call("/api/artifacts", { html: "<p>b</p>", title: "Other" })).json();
   assert.equal((await call(`/api/artifacts/${b.id}/comments/${meta.comments[0].id}/screenshot`)).status, 404);
+});
+
+test("a service listening on all addresses renders its pages over loopback", async () => {
+  const shots = new FakeScreenshots();
+  const { call } = setup(shots, { host: "0.0.0.0" });
+  const a = await (await call("/api/artifacts", { html: "<h1>Hello</h1>", title: "Wide" })).json();
+  assert.equal((await call(`/api/artifacts/${a.id}/versions/1/screenshot`)).status, 200);
+  assert.match(shots.calls[0].url, new RegExp(`^http://127\\.0\\.0\\.1:4401/raw/${a.id}/1\\?c=`));
 });
 
 test("MCP results carry screenshots and drawings as image content", async (t) => {

@@ -356,7 +356,10 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
   });
 
   // Screenshots, rendered from the raw URL in headless Chrome (src/screenshots.ts),
-  // so the page's real CSP applies. 501 when there is no Chrome.
+  // so the page's real CSP applies. 501 when there is no Chrome. Chrome runs
+  // on this machine, so a wildcard listen address is reached over loopback.
+  const shotUrl = (id: string, version: number) =>
+    /^(0\.0\.0\.0|::|\[::\])$/.test(cfg.host) ? rawUrl(id, version).replace(`//${cfg.host}:`, "//127.0.0.1:") : rawUrl(id, version);
   const screenshot = async (c: Context, capture: () => Promise<Buffer>) => {
     if (!screenshots.available) return c.json({ error: NO_CHROME }, 501);
     let image: Buffer;
@@ -377,7 +380,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     const width = Math.min(Math.max(Math.round(Number(c.req.query("width"))) || DESKTOP.width, MIN_SHOT_WIDTH), MAX_SHOT_WIDTH);
     const full = c.req.query("full") === "true" || c.req.query("full") === "1";
     const height = width <= 600 ? MOBILE.height : DESKTOP.height;
-    return screenshot(c, () => screenshots.capture({ url: rawUrl(id, version), width, height, full }, `${id}/${version}/${width}/${full}`));
+    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, version), width, height, full }, `${id}/${version}/${width}/${full}`));
   });
 
   // The version a comment was written on, at the width and scroll position the
@@ -388,7 +391,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     const a = comment.annotation;
     if (!a) throw new HTTPException(404, { message: `Comment ${comment.id} has no drawing` });
     const shapes = a.shapes.map(({ element: _, ...shape }) => shape);
-    return screenshot(c, () => screenshots.capture({ url: rawUrl(id, comment.version), width: a.width, height: a.height, scroll: a.scroll, shapes }, `comment/${id}/${comment.id}`));
+    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, comment.version), width: a.width, height: a.height, scroll: a.scroll, shapes }, `comment/${id}/${comment.id}`));
   });
 
   // Comments. `after` returns only newer comments; `wait` (seconds) long-polls
