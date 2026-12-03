@@ -15,11 +15,13 @@ import { Store } from "../src/store.ts";
 /** Stands in for Chrome: returns a fixed "JPEG" and records what it was asked for. */
 class FakeScreenshots extends Screenshots {
   calls: CaptureOptions[] = [];
+  keys: Array<string | undefined> = [];
   constructor() {
     super("/fake/chrome");
   }
-  override async capture(opts: CaptureOptions): Promise<Buffer> {
+  override async capture(opts: CaptureOptions, cacheKey?: string): Promise<Buffer> {
     this.calls.push(opts);
+    this.keys.push(cacheKey);
     return Buffer.from([0xff, 0xd8, 0xff, 0xe0, this.calls.length]);
   }
 }
@@ -143,6 +145,40 @@ test("drawings are stored with the comment, cleaned up and validated", async () 
   assert.equal((await call(`/api/artifacts/${b.id}/comments/${meta.comments[0].id}/screenshot`)).status, 404);
 });
 
+test("a drawing needs no text", async () => {
+  const { call } = setup(new FakeScreenshots());
+  const a = await (await call("/api/artifacts", { html: "<h1>Hello</h1>", title: "Drawn" })).json();
+  const res = await call(`/api/artifacts/${a.id}/comments`, { body: "", annotation: drawing });
+  assert.equal(res.status, 201);
+  assert.deepEqual((await res.json()).annotation, drawing);
+  // Without text, answers or a usable drawing, a comment is still empty.
+  assert.equal((await call(`/api/artifacts/${a.id}/comments`, { body: "", annotation: { ...drawing, shapes: [] } })).status, 400);
+});
+
+test("screenshots show the page with its live data", async () => {
+  const shots = new FakeScreenshots();
+  const { call, viewer } = setup(shots);
+  const a = await (await call("/api/artifacts", { html: "<ul id=log></ul>", title: "Live" })).json();
+  const put = (key: string, data: unknown) =>
+    viewer.request(`http://127.0.0.1:4400/api/artifacts/${a.id}/data/${key}`, { method: "PUT", headers: { host: "127.0.0.1:4400", "content-type": "application/json" }, body: JSON.stringify({ data }) });
+
+  // Without data the page is rendered as it is.
+  await call(`/api/artifacts/${a.id}/versions/1/screenshot`);
+  assert.equal(shots.calls[0].data, undefined);
+
+  assert.equal((await put("log", ["built"])).status, 200);
+  await put("progress", 0.5);
+  await call(`/api/artifacts/${a.id}/versions/1/screenshot`);
+  assert.deepEqual(shots.calls[1].data, { log: ["built"], progress: 0.5 });
+  // New data means a new picture: the cache key changes with the data.
+  assert.notEqual(shots.keys[1], shots.keys[0]);
+  await call(`/api/artifacts/${a.id}/versions/1/screenshot`);
+  assert.equal(shots.keys[2], shots.keys[1]);
+  await put("log", ["built", "tested"]);
+  await call(`/api/artifacts/${a.id}/versions/1/screenshot`);
+  assert.notEqual(shots.keys[3], shots.keys[2]);
+});
+
 test("a service listening on all addresses renders its pages over loopback", async () => {
   const shots = new FakeScreenshots();
   const { call } = setup(shots, { host: "0.0.0.0" });
@@ -174,8 +210,9 @@ test("MCP results carry screenshots and drawings as image content", async (t) =>
   const none = await client.callTool({ name: "publish_artifact", arguments: { id, html: "<h1>Third</h1>", screenshot: "none" } });
   assert.equal(images(none).length, 0);
 
-  // read_artifact: only when asked.
-  assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id } })).length, 0);
+  // read_artifact: a desktop screenshot by default too, none when asked for none.
+  assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id } })).length, 1);
+  assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id, screenshot: "none" } })).length, 0);
   const mobile = await client.callTool({ name: "read_artifact", arguments: { id, version: 2, screenshot: "mobile" } });
   assert.equal(images(mobile).length, 1);
   assert.equal(contentOf(mobile).at(-2)!.text, "Screenshot of v2, 390 px wide:");

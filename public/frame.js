@@ -35,6 +35,10 @@
     /** The latest value under `key` ("default" if omitted), or undefined. */
     data: (key = "default") => values.get(key),
   });
+  // Rendered on its own for a screenshot, the page starts with the data the
+  // screenshotter put there before any script ran (src/screenshots.ts).
+  const seeded = window.parent === window && window.__webArtefactsData;
+  if (seeded && typeof seeded === "object") for (const [key, value] of Object.entries(seeded)) values.set(key, value);
   // Only the viewer that embeds this page may feed it.
   window.addEventListener("message", (e) => {
     if (window.parent === window || e.source !== window.parent || !VIEWER_ORIGINS.includes(e.origin)) return;

@@ -50,6 +50,8 @@ export interface CaptureOptions {
   scroll?: { x: number; y: number };
   /** Drawn on top of the page before capturing. */
   shapes?: Shape[];
+  /** Live data (push_data) the page starts with, as webArtefacts.onData delivers it in the viewer. */
+  data?: Record<string, unknown>;
 }
 
 // --- Finding Chrome ---------------------------------------------------------
@@ -264,7 +266,7 @@ export class Screenshots {
     return cdp;
   }
 
-  private async captureNow({ url, width, height, full, scroll, shapes }: CaptureOptions): Promise<Buffer> {
+  private async captureNow({ url, width, height, full, scroll, shapes, data: live }: CaptureOptions): Promise<Buffer> {
     const cdp = this.start();
     const { targetId } = (await cdp.send("Target.createTarget", { url: "about:blank" })) as { targetId: string };
     try {
@@ -272,6 +274,8 @@ export class Screenshots {
       const send = (method: string, params?: Params) => cdp.send(method, params, sessionId);
       await send("Page.enable");
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      // Runs before the frame script, which picks the data up (public/frame.js).
+      if (live) await send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__webArtefactsData = ${JSON.stringify(live)};` });
       const loaded = cdp.once("Page.loadEventFired", sessionId, LOAD_TIMEOUT_MS);
       await send("Page.navigate", { url });
       await loaded; // a page that never finishes loading is captured as it is

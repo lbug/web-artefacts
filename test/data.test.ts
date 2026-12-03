@@ -140,7 +140,7 @@ async function frameScript(): Promise<string> {
 type Api = { onData(key: unknown, callback?: unknown): () => void; data(key?: string): unknown };
 
 /** Runs the frame script in a fake page; `inViewer: false` is a page opened on its own (↗ Tab). */
-function fakePage(script: string, { inViewer = true } = {}) {
+function fakePage(script: string, { inViewer = true, seeded }: { inViewer?: boolean; seeded?: unknown } = {}) {
   const listeners: Record<string, Array<(e: unknown) => void>> = {};
   const thrown: unknown[] = [];
   const window: Record<string, unknown> = {
@@ -156,6 +156,7 @@ function fakePage(script: string, { inViewer = true } = {}) {
   window.window = window;
   window.parent = inViewer ? { postMessage() {} } : window;
   window.document = { addEventListener() {} };
+  if (seeded !== undefined) window.__webArtefactsData = seeded;
   runInNewContext(script, window);
   const message = (data: unknown, { source = window.parent, origin = VIEWER } = {}) => {
     for (const fn of listeners.message ?? []) fn({ data, source, origin });
@@ -229,4 +230,17 @@ test("frame.js: opened on its own, the page API exists but gets no data", async 
   message({ type: "web-artefacts:data", values: { k: 1 } });
   assert.deepEqual(got, []);
   assert.equal(api.data("k"), undefined);
+});
+
+test("frame.js: a page rendered for a screenshot starts with the data the screenshotter seeded", async () => {
+  const script = await frameScript();
+  const { api } = fakePage(script, { inViewer: false, seeded: { log: ["a", "b"], default: 1 } });
+  const got: unknown[] = [];
+  api.onData("log", (v: unknown) => got.push(v));
+  assert.deepEqual(got, [["a", "b"]]);
+  assert.equal(api.data(), 1);
+  // Only a page on its own reads the seed; in the viewer, data comes from the viewer alone.
+  const embedded = fakePage(script, { seeded: { log: ["forged"] } });
+  assert.equal(embedded.api.data("log"), undefined);
+  assert.equal(fakePage(script, { inViewer: false, seeded: "nonsense" }).api.data(), undefined);
 });

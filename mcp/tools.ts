@@ -494,7 +494,7 @@ export function createMcpServer(opts: {
     "read_artifact",
     {
       title: "Read artifact",
-      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result. With screenshot (needs Chrome on the service) it adds images of the rendered page; images cost context, so the default is \"none\".",
+      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result. When the service has Chrome, the result includes a desktop screenshot of the rendered page, like publish_artifact; images cost context, screenshot \"none\" skips them.",
       inputSchema: z.object({
         id: idParam,
         version: z.number().int().positive().optional(),
@@ -509,7 +509,7 @@ export function createMcpServer(opts: {
       const meta = await api<ArtifactSummary>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}`);
       const v = version ?? meta.latest_version;
       const withScreenshots = async (result: ToolResult) => {
-        result.content.push(...(await screenshotContent(id, v, screenshot, "none", full_page)));
+        result.content.push(...(await screenshotContent(id, v, screenshot, "desktop", full_page)));
         return result;
       };
       let html = await api<string>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/versions/${v}`);

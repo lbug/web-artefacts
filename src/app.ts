@@ -407,6 +407,14 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     return c.body(new Uint8Array(image), 200, { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" });
   };
 
+  // The page's live data (push_data), so the picture matches what the viewer
+  // shows, and a cache key part that changes with it.
+  const liveData = async (id: string) => {
+    const data = await store.data(id);
+    if (Object.keys(data).length === 0) return { data: undefined, key: "" };
+    return { data, key: `/${createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 12)}` };
+  };
+
   // `width` in CSS pixels (default 1280; up to 600 gets a phone-high viewport),
   // `full=true` for the whole page instead of the viewport.
   app.get("/api/artifacts/:id/versions/:version/screenshot", async (c) => {
@@ -416,7 +424,8 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     const width = Math.min(Math.max(Math.round(Number(c.req.query("width"))) || DESKTOP.width, MIN_SHOT_WIDTH), MAX_SHOT_WIDTH);
     const full = c.req.query("full") === "true" || c.req.query("full") === "1";
     const height = width <= 600 ? MOBILE.height : DESKTOP.height;
-    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, version), width, height, full }, `${id}/${version}/${width}/${full}`));
+    const live = await liveData(id);
+    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, version), width, height, full, ...(live.data ? { data: live.data } : {}) }, `${id}/${version}/${width}/${full}${live.key}`));
   });
 
   // The version a comment was written on, at the width and scroll position the
@@ -427,7 +436,9 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     const a = comment.annotation;
     if (!a) throw new HTTPException(404, { message: `Comment ${comment.id} has no drawing` });
     const shapes = a.shapes.map(({ element: _, ...shape }) => shape);
-    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, comment.version), width: a.width, height: a.height, scroll: a.scroll, shapes }, `comment/${id}/${comment.id}`));
+    const live = await liveData(id);
+    return screenshot(c, () =>
+      screenshots.capture({ url: shotUrl(id, comment.version), width: a.width, height: a.height, scroll: a.scroll, shapes, ...(live.data ? { data: live.data } : {}) }, `comment/${id}/${comment.id}${live.key}`));
   });
 
   // Comments. `after` returns only newer comments; `wait` (seconds) long-polls
@@ -496,9 +507,10 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     const id = paramId(c);
     const body = await jsonBody(c);
     const text = typeof body.body === "string" ? body.body.trim() : "";
-    // Answers from the page (web-artefacts:answer) may come without any text.
+    // Answers from the page (web-artefacts:answer) and drawings may come without any text.
     const answers = optAnswers(body.answers);
-    if (!text && !answers) throw new HTTPException(400, { message: "Comment is empty" });
+    const annotation = optAnnotation(body.annotation);
+    if (!text && !answers && !annotation) throw new HTTPException(400, { message: "Comment is empty" });
     if (text.length > 20_000) throw new HTTPException(413, { message: "Comment is too long" });
     const artifact = await store.get(id);
     const version = Number.isInteger(body.version) ? (body.version as number) : artifact.latest_version;
@@ -514,7 +526,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
       // The comments an agent's note answers (resolve_comments).
       replyTo: Array.isArray(body.reply_to) ? body.reply_to.filter((x): x is number => Number.isInteger(x)) : null,
       answers,
-      annotation: optAnnotation(body.annotation),
+      annotation,
     });
     bus.emit(id, { type: "comment", commentId: comment.id });
     return c.json(comment, 201);
