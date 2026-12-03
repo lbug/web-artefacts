@@ -4,7 +4,7 @@ A local artifact viewer for coding agents. Your agent publishes HTML pages throu
 
 ```
 Agent (OpenCode, Claude Code, Codex, …)
-   │  MCP: publish_artifact · wait_for_comments · resolve_comments · …
+   │  MCP: publish_artifact · ask_user · wait_for_comments · resolve_comments · …
    ▼
 web-artefacts (Node, 127.0.0.1 by default)
    ├─ :4400  viewer + API + /mcp   → gallery, versions, diff, comments, live reload
@@ -37,7 +37,7 @@ Just talk to your agent, e.g. "explain this as a diagram" or "show me three draf
 
 What you say explicitly wins, e.g. "just show it" or "wait for my feedback". The agent talks to you in your language.
 
-In the feedback loop, the comment panel shows whether the agent is currently waiting for your feedback. **Several comments at once:** "Add" (Ctrl+Enter) keeps a comment as a draft, so you can look around, point at more elements and edit or remove drafts; "Send feedback" (Ctrl+Shift+Enter) sends all of them together. Drafts stay in your browser and survive a reload; the agent sees nothing until you send. "Send" without drafts sends the comment right away. For decisions, the agent can put buttons or inputs into the page: your choices collect next to the comment box, and you send them together with your comment.
+In the feedback loop, the comment panel shows whether the agent is currently waiting for your feedback. **Several comments at once:** "Add" (Ctrl+Enter) keeps a comment as a draft, so you can look around, point at more elements and edit or remove drafts; "Send feedback" (Ctrl+Shift+Enter) sends all of them together. Drafts stay in your browser and survive a reload; the agent sees nothing until you send. "Send" without drafts sends the comment right away. For decisions, the agent asks you on a page with questions (see below): your answers collect next to the comment box, and you send them together with your comment.
 
 **Presence:** while a page is open, the viewer tells the service which version it shows, whether its tab is visible and how many drafts wait unsent: counts only, never their content. The service keeps this in memory and forgets a tab once it closes or stops reporting (after 45 s, or 150 s for background tabs, whose timers browsers throttle). So when `wait_for_comments` times out, the agent learns whether you have the page open and are still writing, and waits again, or whether nobody looks, and asks you in the chat instead.
 
@@ -53,7 +53,15 @@ In the feedback loop, the comment panel shows whether the agent is currently wai
 
 **Archiving and cleaning up:** "Archive" in the viewer's top bar hides an artifact from the gallery, from `list_artifacts` and `search_artifacts`, and from the agents' notes about open comments and errors. It still opens by its URL, "Unarchive" brings it back, and so does a new version the agent publishes. The "Archived" button in the gallery shows the archived artifacts instead of the others. Every version keeps a full copy of the page, so to free the space, `npx web-artefacts prune` deletes archived artifacts for good, with all their versions, comments and errors: without `--yes` it only lists what it would delete, `--older-than <days>` keeps the recently archived ones. Agents have no tool to archive or delete anything.
 
-**Choices from the page:** artifact code can call `parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*")`. The viewer shows each choice as a removable chip next to the comment box and sends all of them with the user's next comment; nothing is sent without the user. A choice with the same `key` replaces the previous one, choices without a key add up.
+**Questions with typed answers:** when the agent needs a decision or values, it calls `ask_user` with a few questions instead of writing a form. The service generates the page: drafts to pick from as cards side by side (each with a live HTML preview that "Enlarge" shows full width), a list to order by drag or with Alt+↑/↓, a slider, a text field, or items to approve or reject one by one with a comment. Every answer appears as a chip next to the comment box at once; "Send answers" at the bottom of the page shows a summary, checks the required questions and sends the answers with your comment and drafts, like the viewer's Send. The agent receives them as JSON keyed by question id, e.g. `"answers": { "layout": "b", "priority": ["speed", "price"], "budget": 40 }`. Option previews run in sandboxed `srcdoc` frames without scripts, so a draft's CSS cannot affect the form or the other drafts.
+
+**Answers from custom pages:** any artifact can send answers itself:
+
+```js
+parent.postMessage({ type: "web-artefacts:answer", key: "layout", value: "b", label: "Layout: Draft B" }, "*");
+```
+
+`value` is any JSON value (at most 20,000 characters as JSON), `label` optional text the viewer shows instead of key and value. An answer with the same `key` replaces the previous one, `value: null` takes it back. The viewer accepts these messages only from the page it shows and keeps up to 50 answers; nothing is sent without the user. A page can trigger the viewer's Send with `parent.postMessage({ type: "web-artefacts:send" }, "*")`, which the viewer only follows right after a click or key press, and answers with `{ type: "web-artefacts:sent", ok }`. The older `{ type: "web-artefacts:choice", key, text }` still works: it is an answer whose value is `text` (without a key, `text` is the key too).
 
 MCP tools cannot notify the agent on their own. Every tool result therefore ends with a note when an artifact of the agent's current project has open comments or browser errors on its latest version. Agents without a project (e.g. over HTTP) see these notes for artifacts updated or commented on within the last 24 hours.
 
@@ -69,8 +77,9 @@ Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
 | `list_artifacts(all_projects?, limit?)` | The most recently updated artifacts (default 20, max 100) of the current project (the agent's git repository or working directory), or of all projects. One compact line each, with open comment and browser error counts |
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
 | `read_artifact(id, version?, save_to?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten |
-| `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at |
-| `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors. On timeout it says whether the page is open in the viewer, in which version, visible or not, and with how many unsent drafts, and whether to wait again or ask in the chat |
+| `ask_user(title, questions, intro_html?, id?)` | Publishes (with `id`: a new version of) a page of questions generated from a schema: `choice` (options with label, description and an optional `html` preview, `multiple`), `rank`, `scale` (`min`, `max`, `step`, end labels), `text` (single line or `multiline`) and `review` (approve or reject each item, with a comment). Each question has an `id`, optionally `required` and a `default`. Then `wait_for_comments` returns the answers |
+| `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at and the answers sent with it (`answers`, keyed by question id) |
+| `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call, with their answers like `read_comments`. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors. On timeout it says whether the page is open in the viewer, in which version, visible or not, and with how many unsent drafts, and whether to wait again or ask in the chat |
 | `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer. Reports comment ids that do not belong to the artifact |
 
 ## Commands
