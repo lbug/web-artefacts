@@ -379,7 +379,9 @@ async function renderViewer(id) {
 
   function renderComments() {
     const all = state.meta.comments;
-    const shown = all.filter((c) => state.showResolved || !c.resolved_at);
+    // The agent's reply is created resolved; its latest one stays visible, so the user sees what it did.
+    const latestReply = all.findLast((c) => c.source === "agent" && c.reply_to);
+    const shown = all.filter((c) => state.showResolved || !c.resolved_at || c === latestReply);
     const open = all.filter((c) => !c.resolved_at && c.source !== "agent").length;
     commentsBadge.textContent = open;
     commentsBadge.hidden = open === 0;
@@ -395,10 +397,11 @@ async function renderViewer(id) {
     const versionButton = (version) => h("button", { class: "ver", title: "View this version", onclick: () => { state.version = version === state.meta.latest_version ? null : version; update(); } }, `v${version}`);
     const anchorButton = (c) => c.anchor && h("button", { class: "anchor", title: `Show in the page: ${c.anchor.selector}`, onclick: () => showAnchor(c) }, `⌖ ${anchorLabel(c.anchor)}`);
     commentsList.replaceChildren(
-      ...shown.map((c) => h("div", { class: `comment${c.source === "agent" ? " agent" : ""}${c.resolved_at ? " resolved" : ""}` },
+      ...shown.map((c) => h("div", { class: `comment${c.source === "agent" ? " agent" : ""}${c.resolved_at && c !== latestReply ? " resolved" : ""}` },
         h("div", { class: "head" },
           h("span", { class: "who" }, c.author),
           versionButton(c.version),
+          c.reply_to && h("span", {}, `addressed ${c.reply_to.length} comment${c.reply_to.length === 1 ? "" : "s"}`),
           h("span", { title: fullDate(c.created_at) }, ago(c.created_at)),
           c.source !== "agent" && h("button", { class: "btn ghost sm act", onclick: () => setResolved(c.id, !c.resolved_at) }, c.resolved_at ? "Reopen" : "✓ Resolve")),
         anchorButton(c),

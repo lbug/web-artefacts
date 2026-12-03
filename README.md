@@ -33,7 +33,7 @@ Agents that prefer a URL can use `http://127.0.0.1:4400/mcp` once the service ru
 Just talk to your agent, e.g. "explain this as a diagram" or "show me three drafts for the landing page". Based on the request, the agent picks one of two modes:
 
 - **Show (default):** publish, give you the URL, done. Follow-up questions go through the chat.
-- **Feedback loop:** for alternatives, drafts that need a decision, or when you ask for it. The agent waits for your comments in the viewer, applies them, publishes the next version and resolves your comments with a short note.
+- **Feedback loop:** for alternatives, drafts that need a decision, or when you ask for it. The agent waits for your comments in the viewer, applies them, publishes the next version and resolves your comments with a short note. The comments panel keeps the agent's latest note visible ("v4 addressed 2 comments") even when resolved comments are hidden.
 
 What you say explicitly wins, e.g. "just show it" or "wait for my feedback". The agent talks to you in your language.
 
@@ -51,21 +51,23 @@ In the feedback loop, the comment panel shows whether the agent is currently wai
 
 **Choices from the page:** artifact code can call `parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*")`. The viewer shows each choice as a removable chip next to the comment box and sends all of them with the user's next comment; nothing is sent without the user. A choice with the same `key` replaces the previous one, choices without a key add up.
 
-MCP tools cannot notify the agent on their own. Every tool result therefore ends with a note when any artifact has open comments or browser errors on its latest version.
+MCP tools cannot notify the agent on their own. Every tool result therefore ends with a note when an artifact of the agent's current project has open comments or browser errors on its latest version. Agents without a project (e.g. over HTTP) see these notes for artifacts updated or commented on within the last 24 hours.
 
 Every artifact page loads a small script from the raw origin first (`/_wa/frame.js`). It reports errors and handles pointing, and talks to the viewer only through `postMessage`. The stored HTML is not changed, and the script tag is inserted without adding a line, so line numbers in error messages match the source.
 
 ## Tools
 
+Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
+
 | Tool | Purpose |
 |---|---|
-| `publish_artifact(path \| html, title, id?)` | Without `id` a new artifact, with `id` a new version of the same URL. Identical HTML and title return the existing version instead of creating a new one. Warns about missing CDN files and blocked hosts. `path` is preferred: the agent edits its file and a revision costs only the edit |
-| `list_artifacts(all_projects?)` | The 100 most recently updated artifacts of the current project (the agent's git repository or working directory), or of all projects, including open comment and browser error counts |
+| `publish_artifact(path \| html, title, id?)` | Without `id` a new artifact (`title` required), with `id` a new version of the same URL (`title` optional). Identical HTML and title return the existing version instead of creating a new one. Warns about missing CDN files and blocked hosts. `path` is preferred: the agent edits its file and a revision costs only the edit |
+| `list_artifacts(all_projects?, limit?)` | The most recently updated artifacts (default 20, max 100) of the current project (the agent's git repository or working directory), or of all projects. One compact line each, with open comment and browser error counts |
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
-| `read_artifact(id, version?)` | HTML source of a version, plus the browser errors reported for it |
+| `read_artifact(id, version?, save_to?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten |
 | `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at |
-| `wait_for_comments(id, timeout_seconds?)` | Waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors |
-| `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer |
+| `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors |
+| `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer. Reports comment ids that do not belong to the artifact |
 
 ## Commands
 

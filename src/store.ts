@@ -28,6 +28,8 @@ export interface ArtifactRow {
   /** Cockpit session the latest version was published from; null outside cockpit. */
   latest_session: string | null;
   open_comments: number;
+  /** When the user last commented; null without user comments. */
+  last_comment_at: string | null;
   /** Distinct browser errors the viewer reported for the latest version. */
   latest_errors: number;
 }
@@ -56,6 +58,8 @@ export interface CommentRow {
   created_at: string;
   resolved_at: string | null;
   anchor: Anchor | null;
+  /** Ids of the comments an agent's note answers; null for other comments. */
+  reply_to: number[] | null;
 }
 
 export interface ErrorRow {
@@ -106,10 +110,11 @@ export function htmlText(html: string): string {
     .slice(0, MAX_INDEXED_CHARS);
 }
 
-const COMMENT_COLUMNS = "id, version, author, source, body, created_at, resolved_at, anchor";
-const parseComment = (row: Omit<CommentRow, "anchor"> & { anchor: string | null }): CommentRow => ({
+const COMMENT_COLUMNS = "id, version, author, source, body, created_at, resolved_at, anchor, reply_to";
+const parseComment = (row: Omit<CommentRow, "anchor" | "reply_to"> & { anchor: string | null; reply_to: string | null }): CommentRow => ({
   ...row,
   anchor: row.anchor ? JSON.parse(row.anchor) : null,
+  reply_to: row.reply_to ? JSON.parse(row.reply_to) : null,
 });
 
 export class NotFound extends Error {}
@@ -127,6 +132,11 @@ export function isValidId(id: string): boolean {
   return /^[a-z0-9]{4,32}$/.test(id);
 }
 
+/** The artifact id in a viewer URL (…/a/<id>?v=2) or a bare id. */
+export function parseId(input: string): string | undefined {
+  return input.trim().replace(/[?#].*$/, "").replace(/\/+$/, "").match(/[a-z0-9]{4,32}$/)?.[0];
+}
+
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -141,6 +151,7 @@ const ARTIFACT_SELECT = `
          (SELECT agent FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_agent,
          (SELECT session FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_session,
          (SELECT COUNT(*) FROM comments c WHERE c.artifact_id = a.id AND c.resolved_at IS NULL) AS open_comments,
+         (SELECT MAX(created_at) FROM comments c WHERE c.artifact_id = a.id AND c.source = 'user') AS last_comment_at,
          (SELECT COUNT(*) FROM errors e WHERE e.artifact_id = a.id
             AND e.version = (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id)) AS latest_errors
   FROM artifacts a`;
@@ -298,15 +309,23 @@ export class Store {
 
   async addComment(
     id: string,
-    input: { version: number; author: string; body: string; source: "user" | "agent"; resolved?: boolean; anchor?: Anchor | null },
+    input: {
+      version: number;
+      author: string;
+      body: string;
+      source: "user" | "agent";
+      resolved?: boolean;
+      anchor?: Anchor | null;
+      replyTo?: number[] | null;
+    },
   ): Promise<CommentRow> {
     await this.get(id);
     const now = new Date().toISOString();
     const row = await this.sql.first<Parameters<typeof parseComment>[0]>(
-      `INSERT INTO comments (artifact_id, version, author, source, body, created_at, resolved_at, anchor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO comments (artifact_id, version, author, source, body, created_at, resolved_at, anchor, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING ${COMMENT_COLUMNS}`,
       id, input.version, input.author, input.source, input.body, now, input.resolved ? now : null,
-      input.anchor ? JSON.stringify(input.anchor) : null,
+      input.anchor ? JSON.stringify(input.anchor) : null, input.replyTo?.length ? JSON.stringify(input.replyTo) : null,
     );
     return parseComment(row!);
   }
@@ -338,12 +357,17 @@ export class Store {
     );
   }
 
-  async setResolved(id: string, commentIds: number[], resolved: boolean): Promise<void> {
+  /** Resolves or reopens comments of this artifact; returns the ids it found. */
+  async setResolved(id: string, commentIds: number[], resolved: boolean): Promise<number[]> {
+    await this.get(id);
+    const found: number[] = [];
     for (const cid of commentIds) {
-      await this.sql.run(
-        "UPDATE comments SET resolved_at = ? WHERE artifact_id = ? AND id = ?",
+      const row = await this.sql.first(
+        "UPDATE comments SET resolved_at = ? WHERE artifact_id = ? AND id = ? RETURNING id",
         resolved ? new Date().toISOString() : null, id, cid,
       );
+      if (row) found.push(cid);
     }
+    return found;
   }
 }
