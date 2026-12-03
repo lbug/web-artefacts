@@ -348,6 +348,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
     if (text.length > 20_000) throw new HTTPException(413, { message: "Comment is too long" });
     const artifact = await store.get(id);
     const version = Number.isInteger(body.version) ? (body.version as number) : artifact.latest_version;
+    if (version < 1 || version > artifact.latest_version) throw new HTTPException(400, { message: `Version ${version} does not exist` });
     const source = body.source === "agent" ? "agent" : "user";
     const comment = await store.addComment(id, {
       version,
@@ -365,9 +366,10 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
     const id = paramId(c);
     const body = await jsonBody(c);
     const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is number => Number.isInteger(x)) : [];
-    await store.setResolved(id, ids, body.resolved !== false);
-    bus.emit(id, { type: "resolved" });
-    return c.json({ ok: true });
+    // `updated`: the ids found on this artifact; `unknown`: all others.
+    const updated = await store.setResolved(id, ids, body.resolved !== false);
+    if (updated.length) bus.emit(id, { type: "resolved" });
+    return c.json({ ok: true, updated, unknown: ids.filter((x) => !updated.includes(x)) });
   });
 
   // Browser errors the viewer saw while showing a version (reported by the

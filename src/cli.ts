@@ -83,7 +83,8 @@ switch (command) {
   }
   case "open": {
     await ensureService(cfg, { autostart: true });
-    const id = args[0]?.match(/[a-z0-9]{4,32}$/)?.[0];
+    const { parseId } = await import("./store.ts");
+    const id = args[0] && parseId(args[0]);
     openInBrowser(id ? `${serviceUrl(cfg)}/a/${id}` : serviceUrl(cfg));
     break;
   }

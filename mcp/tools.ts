@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { parseId } from "../src/store.ts";
 import { VERSION } from "../src/version.ts";
 import { checkResources } from "./resources.ts";
 
@@ -112,7 +113,7 @@ interface ArtifactSummary {
   url: string;
 }
 
-const idParam = z.string().describe("Artifact id: the last path segment of the viewer URL …/a/<id>");
+const idParam = z.string().describe("Artifact id (the last path segment of the viewer URL …/a/<id>) or the viewer URL itself");
 
 // Some clients (e.g. Claude Code) show the model only structuredContent when a
 // tool declares an outputSchema, so every instruction that lives in the text
@@ -215,6 +216,9 @@ export function createMcpServer(opts: {
   ) {
     return async (args: A, ctx: ServerContext): Promise<ToolResult> => {
       try {
+        // Every id parameter also accepts the viewer URL.
+        const { id } = args as { id?: string };
+        if (id) args = { ...args, id: parseId(id) ?? id };
         const result = await fn(args, ctx);
         if (hint !== "none") {
           const skip = hint === "except-self" ? (args as { id?: string }).id : undefined;
@@ -239,7 +243,7 @@ export function createMcpServer(opts: {
         path: z.string().optional().describe("Path to a local HTML file (absolute, or relative to the working directory)"),
         html: z.string().optional().describe("HTML content, if there is no file"),
         title: z.string().optional().describe("Title, 2–5 words. Required for new artifacts, optional for new versions"),
-        id: z.string().optional().describe("Id of an existing artifact (last path segment of its URL …/a/<id>) to publish a new version"),
+        id: z.string().optional().describe("Id of an existing artifact (last path segment of its URL …/a/<id>, or the URL itself) to publish a new version"),
       }),
       outputSchema: PublishedSchema,
       annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -251,6 +255,7 @@ export function createMcpServer(opts: {
         if (!isAbsolute(path) && !opts.cwd) return fail("path must be absolute.");
         content = await readFile(isAbsolute(path) ? path : resolve(opts.cwd!, path), "utf8");
       }
+      if (!id && !title?.trim()) return fail("A new artifact needs a title (2–5 words).");
       // Runs while the version is saved, so it adds little or no latency.
       const checking = checkResources(content);
       const res = await api<z.infer<typeof PublishedSchema> & { unchanged?: boolean }>(
@@ -455,7 +460,12 @@ export function createMcpServer(opts: {
     },
     tool(async ({ id, comment_ids, note }, ctx) => {
       const base = `/api/artifacts/${encodeURIComponent(id)}/comments`;
-      await api(fetchApi, `${base}/resolve`, { method: "POST", body: JSON.stringify({ ids: comment_ids }) });
+      const { updated, unknown } = await api<{ updated: number[]; unknown: number[] }>(fetchApi, `${base}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ ids: comment_ids }),
+      });
+      const unknownText = `Unknown comment ids on artifact ${id}: ${unknown.join(", ")}. Check them with read_comments.`;
+      if (updated.length === 0) return fail(`Nothing resolved. ${unknownText}`);
       if (note) {
         // The agent's note is informational, so it is created already resolved.
         await api(fetchApi, base, {
@@ -463,7 +473,7 @@ export function createMcpServer(opts: {
           body: JSON.stringify({ body: note, author: agentName(ctx) ?? "Agent", source: "agent", resolved: true }),
         });
       }
-      return text(`Resolved ${comment_ids.length} comment(s).`);
+      return text(`Resolved ${updated.length} comment(s): ${updated.join(", ")}.${unknown.length ? `\n${unknownText}` : ""}`);
     }, "except-self"),
   );
 

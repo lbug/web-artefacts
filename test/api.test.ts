@@ -250,6 +250,26 @@ test("comments: add, filter, resolve, agent notes", async () => {
   assert.equal(listed.open_comments, 0);
 });
 
+test("resolving touches only comments of the artifact and reports unknown ids", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "a", title: "A" } })).json();
+  const b = await (await call("/api/artifacts", { method: "POST", json: { html: "b", title: "B" } })).json();
+  const ca = await (await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "on a" } })).json();
+  const cb = await (await call(`/api/artifacts/${b.id}/comments`, { method: "POST", json: { body: "on b" } })).json();
+  const res = await (await call(`/api/artifacts/${a.id}/comments/resolve`, { method: "POST", json: { ids: [ca.id, cb.id, 9999] } })).json();
+  assert.deepEqual(res, { ok: true, updated: [ca.id], unknown: [cb.id, 9999] });
+  assert.equal((await (await call(`/api/artifacts/${b.id}/comments`)).json()).comments.length, 1);
+  assert.equal((await call("/api/artifacts/unbekannt123/comments/resolve", { method: "POST", json: { ids: [ca.id] } })).status, 404);
+});
+
+test("comments on versions that do not exist are rejected", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "a", title: "A" } })).json();
+  assert.equal((await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "x", version: 2 } })).status, 400);
+  assert.equal((await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "x", version: 0 } })).status, 400);
+  assert.equal((await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "x", version: 1 } })).status, 201);
+});
+
 test("comments keep the element the user pointed at", async () => {
   const { call } = setup();
   const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T" } })).json();

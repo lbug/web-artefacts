@@ -129,6 +129,11 @@ export function isValidId(id: string): boolean {
   return /^[a-z0-9]{4,32}$/.test(id);
 }
 
+/** The artifact id in a viewer URL (…/a/<id>?v=2) or a bare id. */
+export function parseId(input: string): string | undefined {
+  return input.trim().replace(/[?#].*$/, "").replace(/\/+$/, "").match(/[a-z0-9]{4,32}$/)?.[0];
+}
+
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -341,12 +346,17 @@ export class Store {
     );
   }
 
-  async setResolved(id: string, commentIds: number[], resolved: boolean): Promise<void> {
+  /** Resolves or reopens comments of this artifact; returns the ids it found. */
+  async setResolved(id: string, commentIds: number[], resolved: boolean): Promise<number[]> {
+    await this.get(id);
+    const found: number[] = [];
     for (const cid of commentIds) {
-      await this.sql.run(
-        "UPDATE comments SET resolved_at = ? WHERE artifact_id = ? AND id = ?",
+      const row = await this.sql.first(
+        "UPDATE comments SET resolved_at = ? WHERE artifact_id = ? AND id = ? RETURNING id",
         resolved ? new Date().toISOString() : null, id, cid,
       );
+      if (row) found.push(cid);
     }
+    return found;
   }
 }

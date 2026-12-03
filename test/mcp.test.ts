@@ -159,6 +159,25 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   const timeout = textOf(await client.callTool({ name: "wait_for_comments", arguments: { id: published.id, after_comment_id: early[0].id, timeout_seconds: 1 } }));
   assert.match(timeout, /No new comment/);
 
+  // Bad input is reported, not silently accepted.
+  const untitled = (await client.callTool({ name: "publish_artifact", arguments: { html: "<p>x</p>" } })) as TextResult;
+  assert.equal(untitled.isError, true);
+  assert.match(untitled.content[0].text, /needs a title/);
+  const otherId = parsePublished(other).id;
+  const foreign = await fetch(`${base}/api/artifacts/${otherId}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "elsewhere" }) });
+  const foreignId = (await foreign.json()).id;
+  const partly = textOf(await client.callTool({ name: "resolve_comments", arguments: { id: published.id, comment_ids: [early[0].id, foreignId, 99999] } }));
+  assert.match(partly, new RegExp(`^Resolved 1 comment\\(s\\): ${early[0].id}\\.\nUnknown comment ids on artifact ${published.id}: ${foreignId}, 99999\\.`));
+  const none = (await client.callTool({ name: "resolve_comments", arguments: { id: published.id, comment_ids: [foreignId] } })) as TextResult;
+  assert.equal(none.isError, true);
+  assert.match(none.content[0].text, /Nothing resolved/);
+  const unknownArtifact = (await client.callTool({ name: "resolve_comments", arguments: { id: "unbekannt123", comment_ids: [1] } })) as TextResult;
+  assert.equal(unknownArtifact.isError, true);
+  assert.match(unknownArtifact.content[0].text, /404: Artifact unbekannt123 not found/);
+  // Viewer URLs work as ids.
+  const byUrl = textOf(await client.callTool({ name: "read_comments", arguments: { id: `${base}/a/${otherId}?v=1` } }));
+  assert.match(byUrl, /elsewhere/);
+
   await client.close();
 });
 
@@ -246,6 +265,7 @@ test("HTTP MCP endpoint (2026-07-28 client)", async (t) => {
 
   // Without a project, notes cover artifacts updated or commented on in the last 24 hours.
   const demo = (await (await fetch(`${base}/api/artifacts`)).json()).find((a: { title: string }) => a.title === "Demo");
+  await fetch(`${base}/api/artifacts/${demo.id}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "Darker" }) });
   const hinted = () => client.callTool({ name: "read_comments", arguments: { id: res.id } }).then(textOf);
   assert.match(await hinted(), new RegExp(`"Demo" \\(id ${demo.id}\\)`));
   const { DatabaseSync } = await import("node:sqlite");
