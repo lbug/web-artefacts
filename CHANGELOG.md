@@ -4,6 +4,17 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 
 ## Unreleased
 
+### Added
+- Screenshots: with Chrome or Chromium on the machine (`ARTIFACTS_CHROME` picks one, `0` turns it off), `publish_artifact` returns a screenshot of the new version, so the agent sees its layout; `read_artifact` on request (`screenshot`, `full_page`). Pages fed by `push_data` are rendered with their data. `GET /api/artifacts/:id/versions/:v/screenshot`.
+- Drawings: "Draw" in the viewer puts boxes and arrows over the preview and attaches them to a comment, also without text. The agent gets the shapes with the elements under them and, with Chrome, the page with the drawing on it.
+- `ask_user`: publishes a page of questions (choice with HTML previews of drafts, rank, scale, text, review); `wait_for_comments` returns the answers as JSON keyed by question id. Pages can send typed answers with `web-artefacts:answer`; `web-artefacts:choice` still works and arrives as an answer.
+- `push_data`: updates a published page without republishing it; the page reads the data with `webArtefacts.onData(key, callback)`. The latest value per key is kept with the artifact.
+- `page_kit`: a base page in the look of Basecoat (shadcn/ui as plain CSS) and recipes on pinned CDN libraries: cards, tabs, Mermaid diagrams, Chart.js charts, highlighted code, before/after, decision matrix, timeline, walkthrough, live data.
+
+### Changed
+- Shorter server instructions (2.4k instead of 3.2k characters in 0.5.0); details moved into the tool descriptions, which clients load when they need them.
+- Publishing results no longer declare an `outputSchema`, so clients show the model the screenshots next to the text.
+
 ## 0.6.0 - 2026-12-03
 
 ### Added
