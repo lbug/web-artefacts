@@ -235,6 +235,30 @@ test("HTTP MCP endpoint (2026-07-28 client)", async (t) => {
   await client.close();
 });
 
+test("wait_for_comments says on timeout whether the page is open and holds drafts", async (t) => {
+  const client = new Client({ name: "http-agent", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+  const { id } = parsePublished(textOf(await client.callTool({ name: "publish_artifact", arguments: { html: "<p>Entwurf</p>", title: "Presence" } })));
+  const wait = async () => textOf(await client.callTool({ name: "wait_for_comments", arguments: { id, timeout_seconds: 1 } }));
+  const report = (json: Record<string, unknown>) =>
+    fetch(`${base}/api/artifacts/${id}/presence`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(json) });
+
+  assert.match(await wait(), /^No new comment within 1 s \(after_comment_id=0\)\. The page is not open in the viewer – give the user the URL or ask them in the chat\.$/m);
+
+  await report({ viewer: "tab-1", version: 1, visible: true, drafts: 2 });
+  assert.match(await wait(), /The page is open in 1 viewer \(v1, visible\) with 2 unsent drafts – wait again\./);
+
+  await report({ viewer: "tab-1", version: 1, visible: false, drafts: 0 });
+  assert.match(await wait(), /The page is open in 1 viewer \(v1, in a background tab\) with no unsent drafts – the user may be busy elsewhere: wait again or ask them in the chat\./);
+
+  // The progress heartbeat carries the same short status.
+  const messages: string[] = [];
+  await client.callTool({ name: "wait_for_comments", arguments: { id, timeout_seconds: 2 } }, { onprogress: (p) => messages.push(p.message ?? "") });
+  assert.match(messages[0], /^Waiting for comments in the viewer \(\d+\/2 s\) – open in 1 viewer \(v1, in a background tab\) with no unsent drafts$/);
+  await client.close();
+});
+
 test("HTTP MCP endpoint serves 2025-era clients (initialize handshake)", async () => {
   const post = (body: unknown) =>
     fetch(`${base}/mcp`, {
