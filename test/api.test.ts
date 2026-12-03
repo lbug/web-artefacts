@@ -5,17 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus, createRawApp, createViewerApp } from "../src/app.ts";
 import { isLoopback, parseOrigins, type Config } from "../src/config.ts";
+import { Presence } from "../src/presence.ts";
 import { fileBlobs, openSql } from "../src/storage-node.ts";
 import { Store } from "../src/store.ts";
 
 const FRAME_TAG = '<script src="/_wa/frame.js"></script>';
 
-function setup(overrides: Partial<Config> = {}) {
+function setup(overrides: Partial<Config> = {}, presence = new Presence()) {
   const dataDir = mkdtempSync(join(tmpdir(), "artefacts-test-"));
   const cfg: Config = { host: "127.0.0.1", viewerPort: 4400, rawPort: 4401, dataDir, frameAncestors: [], ...overrides };
   const store = new Store(openSql(dataDir), fileBlobs(dataDir));
   const bus = new Bus();
-  const viewer = createViewerApp(cfg, store, bus);
+  const viewer = createViewerApp(cfg, store, bus, presence);
   const raw = createRawApp(cfg, store);
   const call = async (path: string, init: RequestInit & { json?: unknown } = {}): Promise<Response> => {
     const headers = new Headers(init.headers);
@@ -403,6 +404,56 @@ test("long-poll times out", async () => {
   const res = await (await call(`/api/artifacts/${a.id}/comments?after=0&wait=1`)).json();
   assert.equal(res.timed_out, true);
   assert.equal(res.comments.length, 0);
+});
+
+test("presence: viewers report version, visibility and drafts; the summary counts them", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T" } })).json();
+  const report = (json: Record<string, unknown>) => call(`/api/artifacts/${a.id}/presence`, { method: "POST", json });
+  const summary = async () => (await call(`/api/artifacts/${a.id}/presence`)).json();
+
+  assert.deepEqual(await summary(), { viewers: 0, visible: 0, drafts: 0, versions: [] });
+  assert.equal((await report({ viewer: "tab-1", version: 1, visible: true, drafts: 2 })).status, 200);
+  // A second tab of the same browser shares the drafts, so they are not added up.
+  assert.deepEqual(await (await report({ viewer: "tab-2", version: 1, visible: false, drafts: 2 })).json(), { viewers: 2, visible: 1, drafts: 2, versions: [1] });
+  // A report replaces the viewer's previous one.
+  await report({ viewer: "tab-1", version: 1, visible: true, drafts: 0 });
+  assert.deepEqual(await summary(), { viewers: 2, visible: 1, drafts: 2, versions: [1] });
+  // Closing the page ends the viewer's presence.
+  await report({ viewer: "tab-2", gone: true });
+  assert.deepEqual(await summary(), { viewers: 1, visible: 1, drafts: 0, versions: [1] });
+
+  // The comments long-poll carries the summary.
+  const polled = await (await call(`/api/artifacts/${a.id}/comments?after=0`)).json();
+  assert.deepEqual(polled.presence, { viewers: 1, visible: 1, drafts: 0, versions: [1] });
+
+  assert.equal((await report({ version: 1 })).status, 400);
+  assert.equal((await report({ viewer: "a b", version: 1 })).status, 400);
+  assert.equal((await call("/api/artifacts/unbekannt123/presence", { method: "POST", json: { viewer: "x" } })).status, 404);
+  assert.equal((await call(`/api/artifacts/${a.id}/presence`, { method: "POST", json: { viewer: "x" }, headers: { origin: "https://evil.example" } })).status, 403);
+  assert.equal((await call(`/api/artifacts/${a.id}/presence`, { method: "POST", json: { viewer: "x" }, headers: { origin: "http://127.0.0.1:4400" } })).status, 200);
+});
+
+test("presence expires without a heartbeat, later for hidden tabs", async () => {
+  let now = 1_000_000;
+  const { call } = setup({}, new Presence(() => now));
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T" } })).json();
+  const report = (json: Record<string, unknown>) => call(`/api/artifacts/${a.id}/presence`, { method: "POST", json });
+  const viewers = async () => (await (await call(`/api/artifacts/${a.id}/presence`)).json()).viewers;
+
+  await report({ viewer: "shown", version: 1, visible: true, drafts: 0 });
+  await report({ viewer: "background", version: 1, visible: false, drafts: 1 });
+  now += 40_000;
+  assert.equal(await viewers(), 2);
+  // A heartbeat keeps a viewer alive.
+  await report({ viewer: "shown", version: 1, visible: true, drafts: 0 });
+  now += 40_000;
+  assert.equal(await viewers(), 2);
+  now += 10_000;
+  assert.equal(await viewers(), 1);
+  // Browsers throttle timers in background tabs, so those get longer.
+  now += 60_000;
+  assert.equal(await viewers(), 0);
 });
 
 test("SSE announces new versions", async () => {

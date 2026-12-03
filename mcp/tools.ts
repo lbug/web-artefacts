@@ -102,6 +102,33 @@ interface BrowserError {
   count: number;
 }
 
+/** Who has the artifact open in the viewer (see src/presence.ts). */
+interface Presence {
+  viewers: number;
+  visible: number;
+  drafts: number;
+  versions: number[];
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "open in 1 viewer (v3, visible) with 2 unsent drafts", or null when nobody has the page open. */
+function presenceStatus(p: Presence): string | null {
+  if (p.viewers === 0) return null;
+  const versions = p.versions.map((v) => `v${v}`).join(", ");
+  const visibility = p.viewers === 1 ? (p.visible ? "visible" : "in a background tab") : `${p.visible} visible`;
+  const drafts = p.drafts > 0 ? `with ${plural(p.drafts, "unsent draft")}` : "with no unsent drafts";
+  return `open in ${plural(p.viewers, "viewer")} (${versions}, ${visibility}) ${drafts}`;
+}
+
+/** What a timed-out wait_for_comments tells the agent about the page and what to do next. */
+function presenceAdvice(p: Presence): string {
+  const status = presenceStatus(p);
+  if (!status) return "The page is not open in the viewer – give the user the URL or ask them in the chat.";
+  if (p.drafts > 0 || p.visible > 0) return `The page is ${status} – wait again.`;
+  return `The page is ${status} – the user may be busy elsewhere: wait again or ask them in the chat.`;
+}
+
 const formatErrors = (errors: BrowserError[]) => errors.map((e) => `- ${e.message}${e.count > 1 ? ` (×${e.count})` : ""}`).join("\n");
 
 interface ArtifactSummary {
@@ -407,7 +434,7 @@ export function createMcpServer(opts: {
     {
       title: "Wait for feedback",
       description:
-        "Waits until the user writes new comments in the viewer and returns them; after the first comment it waits until the user pauses for a few seconds, so comments written in a row arrive together. It also returns early when the page reports browser errors in the viewer. Only use it in the feedback loop, after you published a version and asked the user for feedback. On timeout, call it again or ask the user.",
+        "Waits until the user writes new comments in the viewer and returns them; after the first comment it waits until the user pauses for a few seconds, so comments written in a row arrive together. It also returns early when the page reports browser errors in the viewer. Only use it in the feedback loop, after you published a version and asked the user for feedback. On timeout it says whether the page is open in the viewer and has unsent drafts, and whether to wait again or ask the user in the chat.",
       inputSchema: z.object({
         id: idParam,
         after_comment_id: z.number().int().optional().describe("Only comments with a greater id. Default: the open user comments if there are any (returned at once, also those written before this call), else only comments written from now on"),
@@ -440,19 +467,21 @@ export function createMcpServer(opts: {
       const progressToken = ctx.mcpReq._meta?.progressToken;
       let comments: Comment[] = [];
       let errors: BrowserError[] = [];
+      let presence: Presence = { viewers: 0, visible: 0, drafts: 0, versions: [] };
       while (comments.length === 0 && errors.length === 0 && Date.now() < deadline && !signal.aborted) {
         const chunk = Math.max(1, Math.min(30, Math.round((deadline - Date.now()) / 1000)));
-        ({ comments, errors } = await api<{ comments: Comment[]; errors: BrowserError[] }>(
+        ({ comments, errors, presence } = await api<{ comments: Comment[]; errors: BrowserError[]; presence: Presence }>(
           fetchApi,
           `${base}?after=${after}&wait=${chunk}&settle=${SETTLE_SECONDS}&errors_after=${errorsAfter}`,
           { signal },
         ));
         if (comments.length === 0 && errors.length === 0 && progressToken !== undefined) {
           const elapsed = Math.round((Date.now() - started) / 1000);
+          const status = presenceStatus(presence) ?? "page not open in the viewer";
           await ctx.mcpReq
             .notify({
               method: "notifications/progress",
-              params: { progressToken, progress: elapsed, total, message: `Waiting for comments in the viewer (${elapsed}/${total} s)` },
+              params: { progressToken, progress: elapsed, total, message: `Waiting for comments in the viewer (${elapsed}/${total} s) – ${status}` },
             })
             .catch(() => {});
         }
@@ -462,7 +491,7 @@ export function createMcpServer(opts: {
         : "";
       if (comments.length > 0) return text(errorNote ? `${formatComments(comments)}\n\n${errorNote}` : formatComments(comments));
       if (errorNote) return text(`No new comment yet, but ${errorNote.charAt(0).toLowerCase()}${errorNote.slice(1)}`);
-      return text(`No new comment within ${total} s (after_comment_id=${after}).`);
+      return text(`No new comment within ${total} s (after_comment_id=${after}). ${presenceAdvice(presence)}`);
     }, "except-self"),
   );
 

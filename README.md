@@ -39,6 +39,8 @@ What you say explicitly wins, e.g. "just show it" or "wait for my feedback". The
 
 In the feedback loop, the comment panel shows whether the agent is currently waiting for your feedback. **Several comments at once:** "Add" (Ctrl+Enter) keeps a comment as a draft, so you can look around, point at more elements and edit or remove drafts; "Send feedback" (Ctrl+Shift+Enter) sends all of them together. Drafts stay in your browser and survive a reload; the agent sees nothing until you send. "Send" without drafts sends the comment right away. For decisions, the agent can put buttons or inputs into the page: your choices collect next to the comment box, and you send them together with your comment.
 
+**Presence:** while a page is open, the viewer tells the service which version it shows, whether its tab is visible and how many drafts wait unsent: counts only, never their content. The service keeps this in memory and forgets a tab once it closes or stops reporting (after 45 s, or 150 s for background tabs, whose timers browsers throttle). So when `wait_for_comments` times out, the agent learns whether you have the page open and are still writing, and waits again, or whether nobody looks, and asks you in the chat instead.
+
 **Pointing at an element:** click "Point at element" at the bottom right of the preview, then an element in the page (Esc cancels). The comment then carries that element, so "make this bigger" is unambiguous for the agent. Clicking the element reference in a comment highlights it in the page again.
 
 **Errors in the page:** while you look at a page, the viewer notices JavaScript errors, failed loads and requests blocked by the CSP. It shows them in the top bar and reports them to the agent: a waiting agent returns at once, other tools mention them, and `read_artifact` lists them.
@@ -66,7 +68,7 @@ Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
 | `read_artifact(id, version?, save_to?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten |
 | `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at |
-| `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors |
+| `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors. On timeout it says whether the page is open in the viewer, in which version, visible or not, and with how many unsent drafts, and whether to wait again or ask in the chat |
 | `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer. Reports comment ids that do not belong to the artifact |
 
 ## Commands
@@ -97,6 +99,7 @@ For tools that show sessions of agents, e.g. a terminal cockpit:
 
 - When the agent runs with `COCKPIT_SESSION` in its environment, the stdio MCP server stores it with every version it publishes (`latest_session`). `GET /api/artifacts?session=<id>` lists the artifacts a session worked on.
 - `GET /api/events` is a server-sent event stream for all artifacts: `created`, `version`, `comment`, `resolved`, `listening` (an agent starts or stops waiting for comments) and `errors`. Each event carries the artifact's current state, including `latest_session`, `url` and `listening`.
+- `GET /api/artifacts/<id>/presence` says who has an artifact open: `{ viewers, visible, drafts, versions }` (open tabs, how many of them are visible, unsent drafts, versions shown). Drafts are shared by the tabs of a browser, so `drafts` is the highest count a tab reported, not the sum. The comments long-poll carries the same object as `presence`. Viewers report with `POST /api/artifacts/<id>/presence` and `{ viewer, version, visible, drafts }`, or `{ viewer, gone: true }` when the page closes.
 - `ARTIFACTS_FRAME_ANCESTORS` lets such a tool embed the viewer page in an iframe.
 
 If the viewer should be reachable right after a reboot, before any agent starts it, run `web-artefacts serve` as a service. A systemd example is in `deploy/web-artefacts.service`.

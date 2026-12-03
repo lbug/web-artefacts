@@ -373,11 +373,42 @@ async function renderViewer(id) {
     try { return JSON.parse(store.get(draftsKey, "[]")); } catch { return []; }
   };
   let drafts = loadDrafts();
-  const saveDrafts = () => (drafts.length ? store.set(draftsKey, JSON.stringify(drafts)) : store.remove(draftsKey));
+  const saveDrafts = () => {
+    drafts.length ? store.set(draftsKey, JSON.stringify(drafts)) : store.remove(draftsKey);
+    reportPresence();
+  };
   window.addEventListener("storage", (e) => {
     if (e.key !== draftsKey) return;
     drafts = loadDrafts();
     renderComments();
+    reportPresence();
+  });
+
+  // Presence: tells the server that this tab shows the artifact, which
+  // version, whether the tab is visible and how many drafts wait unsent – only
+  // counts, never content. A waiting agent learns from it whether anyone is
+  // looking. Sent on changes, plus a heartbeat the server expires without.
+  const viewerId = Math.random().toString(36).slice(2, 12);
+  let presenceSent = "";
+  let closed = false; // the page is being left; the visibilitychange that follows pagehide must not report again
+  function reportPresence(force = false) {
+    if (!state.meta || closed) return;
+    const body = JSON.stringify({ viewer: viewerId, version: current(), visible: document.visibilityState === "visible", drafts: drafts.length });
+    if (!force && body === presenceSent) return;
+    presenceSent = body;
+    api(`/api/artifacts/${id}/presence`, { method: "POST", body }).catch(() => {});
+  }
+  setInterval(() => reportPresence(true), 20000);
+  document.addEventListener("visibilitychange", () => reportPresence());
+  window.addEventListener("pagehide", () => {
+    closed = true;
+    navigator.sendBeacon(`/api/artifacts/${id}/presence`, new Blob([JSON.stringify({ viewer: viewerId, gone: true })], { type: "application/json" }));
+  });
+  // Back from the browser's page cache.
+  window.addEventListener("pageshow", (e) => {
+    if (!e.persisted) return;
+    closed = false;
+    reportPresence(true);
   });
 
   // Takes the composer's content (choices and free text, as one comment) as a draft and clears the composer.
@@ -762,6 +793,7 @@ async function renderViewer(id) {
     pickBtn.hidden = state.mode !== "preview";
     widthGroup.hidden = state.mode === "diff";
     renderComments();
+    reportPresence();
   }
 
   async function loadMeta() {
