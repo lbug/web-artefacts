@@ -10,6 +10,7 @@ import { createMcpServer } from "../mcp/tools.ts";
 import { VERSION } from "./version.ts";
 import { CDN_ORIGINS as CDNS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "./allowed-origins.ts";
 import { rawOrigin, viewerOrigin, type Config } from "./config.ts";
+import { Presence } from "./presence.ts";
 import { isValidId, MIN_TERM_LENGTH, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
 
 export const MAX_HTML_BYTES = 10 * 1024 * 1024;
@@ -148,7 +149,7 @@ const PUBLIC_FILES: Record<string, string> = {
   "diff.js": "text/javascript; charset=utf-8",
 };
 
-export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
+export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = new Presence()) {
   const app = new Hono();
   const origin = viewerOrigin(cfg);
   const allowedHosts = new Set([`127.0.0.1:${cfg.viewerPort}`, `localhost:${cfg.viewerPort}`, `${cfg.host}:${cfg.viewerPort}`]);
@@ -334,6 +335,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
         comments,
         ...(errorsAfter === null ? {} : { errors }),
         timed_out: comments.length === 0 && errors.length === 0 && wait > 0,
+        presence: presence.summary(id),
       });
     } finally {
       stopListening();
@@ -388,6 +390,30 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
     const id = paramId(c);
     const version = Number(c.req.query("version")) || (await store.get(id)).latest_version;
     return c.json({ version, errors: await store.errors(id, version) });
+  });
+
+  // Open viewers report which version they show, whether their tab is
+  // visible and how many unsent drafts they hold (see src/presence.ts), so a
+  // waiting agent knows whether anyone is looking. `gone` ends a viewer's
+  // presence when its page closes.
+  app.post("/api/artifacts/:id/presence", async (c) => {
+    const id = paramId(c);
+    const body = await jsonBody(c);
+    const viewer = typeof body.viewer === "string" && /^[\w-]{1,64}$/.test(body.viewer) ? body.viewer : null;
+    if (!viewer) throw new HTTPException(400, { message: "Field 'viewer' is missing" });
+    await store.get(id);
+    if (body.gone === true) presence.leave(id, viewer);
+    else {
+      const count = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 ? (v as number) : 0);
+      presence.report(id, viewer, { version: count(body.version), visible: body.visible === true, drafts: count(body.drafts) });
+    }
+    return c.json(presence.summary(id));
+  });
+
+  app.get("/api/artifacts/:id/presence", async (c) => {
+    const id = paramId(c);
+    await store.get(id);
+    return c.json(presence.summary(id));
   });
 
   // Live updates for open viewers.
