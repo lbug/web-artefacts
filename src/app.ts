@@ -12,7 +12,8 @@ import { VERSION } from "./version.ts";
 import { CDN_ORIGINS as CDNS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "./allowed-origins.ts";
 import { MAX_HTML_BYTES, rawOrigin, viewerOrigin, type Config } from "./config.ts";
 import { Presence } from "./presence.ts";
-import { isValidDataKey, isValidId, MAX_DATA_BYTES, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Answers, type Store } from "./store.ts";
+import { DESKTOP, MOBILE, NO_CHROME, Screenshots } from "./screenshots.ts";
+import { isValidDataKey, isValidId, MAX_DATA_BYTES, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Annotation, type Answers, type Shape, type Store } from "./store.ts";
 
 const MAX_WAIT_SECONDS = 600;
 const MAX_SETTLE_SECONDS = 30;
@@ -193,6 +194,33 @@ function optAnswers(v: unknown): Answers | null {
   return entries.length ? answers : null;
 }
 
+const MAX_SHAPES = 20;
+/** Screenshot widths the API accepts, and the tallest viewport of a drawing it renders. */
+const MIN_SHOT_WIDTH = 200, MAX_SHOT_WIDTH = 2560, MAX_SHOT_HEIGHT = 2000;
+
+/** What the user drew over the preview (see Annotation in store.ts); null when there is nothing usable. */
+function optAnnotation(v: unknown): Annotation | null {
+  if (!v || typeof v !== "object") return null;
+  const { width, height, scroll, shapes } = v as Record<string, unknown>;
+  const num = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : 0);
+  const px = (n: unknown, max: number) => Math.round(Math.min(Math.max(num(n), 0), max));
+  // Shapes may start a little outside the viewport; 4 decimals are finer than a pixel.
+  const unit = (n: unknown) => Math.round(Math.min(Math.max(num(n), -0.5), 1.5) * 1e4) / 1e4;
+  const w = px(width, MAX_SHOT_WIDTH), h = px(height, MAX_SHOT_HEIGHT);
+  if (w < MIN_SHOT_WIDTH || h < 100 || !Array.isArray(shapes)) return null;
+  const parsed = shapes.slice(0, MAX_SHAPES).flatMap((s): Annotation["shapes"] => {
+    if (!s || typeof s !== "object") return [];
+    const element = optAnchor((s as Record<string, unknown>).element);
+    const shape: Shape | null = s.type === "rect"
+      ? { type: "rect", x: unit(s.x), y: unit(s.y), w: unit(s.w), h: unit(s.h) }
+      : s.type === "arrow" ? { type: "arrow", x1: unit(s.x1), y1: unit(s.y1), x2: unit(s.x2), y2: unit(s.y2) } : null;
+    return shape ? [{ ...shape, ...(element ? { element } : {}) }] : [];
+  });
+  if (parsed.length === 0) return null;
+  const { x, y } = (scroll && typeof scroll === "object" ? scroll : {}) as Record<string, unknown>;
+  return { width: w, height: h, scroll: { x: px(x, 1e6), y: px(y, 1e6) }, shapes: parsed };
+}
+
 function onError(err: Error, c: Context) {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   if (err instanceof NotFound) return c.json({ error: err.message }, 404);
@@ -210,7 +238,7 @@ const PUBLIC_FILES: Record<string, string> = {
   "answers.js": "text/javascript; charset=utf-8",
 };
 
-export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = new Presence()) {
+export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = new Presence(), screenshots = new Screenshots()) {
   const app = new Hono();
   const origin = viewerOrigin(cfg);
   const allowedHosts = new Set([`127.0.0.1:${cfg.viewerPort}`, `localhost:${cfg.viewerPort}`, `${cfg.host}:${cfg.viewerPort}`]);
@@ -363,6 +391,45 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     return c.body(html, 200, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "X-Artifact-Version": String(version) });
   });
 
+  // Screenshots, rendered from the raw URL in headless Chrome (src/screenshots.ts),
+  // so the page's real CSP applies. 501 when there is no Chrome. Chrome runs
+  // on this machine, so a wildcard listen address is reached over loopback.
+  const shotUrl = (id: string, version: number) =>
+    /^(0\.0\.0\.0|::|\[::\])$/.test(cfg.host) ? rawUrl(id, version).replace(`//${cfg.host}:`, "//127.0.0.1:") : rawUrl(id, version);
+  const screenshot = async (c: Context, capture: () => Promise<Buffer>) => {
+    if (!screenshots.available) return c.json({ error: NO_CHROME }, 501);
+    let image: Buffer;
+    try {
+      image = await capture();
+    } catch (e) {
+      throw new HTTPException(502, { message: `Screenshot failed: ${e instanceof Error ? e.message : e}` });
+    }
+    return c.body(new Uint8Array(image), 200, { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" });
+  };
+
+  // `width` in CSS pixels (default 1280; up to 600 gets a phone-high viewport),
+  // `full=true` for the whole page instead of the viewport.
+  app.get("/api/artifacts/:id/versions/:version/screenshot", async (c) => {
+    const id = paramId(c);
+    const version = paramVersion(c);
+    await store.html(id, version);
+    const width = Math.min(Math.max(Math.round(Number(c.req.query("width"))) || DESKTOP.width, MIN_SHOT_WIDTH), MAX_SHOT_WIDTH);
+    const full = c.req.query("full") === "true" || c.req.query("full") === "1";
+    const height = width <= 600 ? MOBILE.height : DESKTOP.height;
+    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, version), width, height, full }, `${id}/${version}/${width}/${full}`));
+  });
+
+  // The version a comment was written on, at the width and scroll position the
+  // user drew at, with the drawing on top. 404 for comments without one.
+  app.get("/api/artifacts/:id/comments/:comment/screenshot", async (c) => {
+    const id = paramId(c);
+    const comment = await store.comment(id, Number(c.req.param("comment")));
+    const a = comment.annotation;
+    if (!a) throw new HTTPException(404, { message: `Comment ${comment.id} has no drawing` });
+    const shapes = a.shapes.map(({ element: _, ...shape }) => shape);
+    return screenshot(c, () => screenshots.capture({ url: shotUrl(id, comment.version), width: a.width, height: a.height, scroll: a.scroll, shapes }, `comment/${id}/${comment.id}`));
+  });
+
   // Comments. `after` returns only newer comments; `wait` (seconds) long-polls
   // until at least one arrives, which lets an agent block on user feedback.
   // `settle` (seconds) then keeps waiting until no new comment arrived for that
@@ -447,6 +514,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
       // The comments an agent's note answers (resolve_comments).
       replyTo: Array.isArray(body.reply_to) ? body.reply_to.filter((x): x is number => Number.isInteger(x)) : null,
       answers,
+      annotation: optAnnotation(body.annotation),
     });
     bus.emit(id, { type: "comment", commentId: comment.id });
     return c.json(comment, 201);

@@ -43,6 +43,10 @@ In the feedback loop, the comment panel shows whether the agent is currently wai
 
 **Pointing at an element:** click "Point at element" at the bottom right of the preview, then an element in the page (Esc cancels). The comment then carries that element, so "make this bigger" is unambiguous for the agent. Clicking the element reference in a comment highlights it in the page again.
 
+**Drawing over the page:** click "Draw" next to "Point at element", then drag boxes ("Box", R) and arrows ("Arrow", A) over the preview. Undo (Ctrl+Z) removes the last shape, Enter or "Done" attaches the drawing to your comment, Esc cancels. Scroll the page to the right place first: while you draw, the preview does not scroll. The comment stores the shapes relative to the preview, with its width and scroll position, and the element under each box's center and each arrow's tip. Clicking "✎ Drawing" in a comment shows the shapes over the page again. The agent gets the page rendered at that width and scroll position with the shapes on top (with Chrome, see below), else the shapes as page coordinates.
+
+**Screenshots for the agent:** when Chrome or Chromium is installed, the service renders pages in headless Chrome, so the agent sees its own layout, not just JavaScript errors. `publish_artifact` returns a screenshot of the new version (desktop, 1280 px wide, by default; mobile is 390 px) as image content next to its text, `read_artifact` on request, and comments with a drawing come with the rendered drawing. The service renders the raw URL, so the page's real CSP applies, waits for the load event, fonts and another 300 ms, and captures the first screen as JPEG (usually 10–110 KB; the quality drops when an image would exceed 150 KB) or the whole page up to 4000 px, scaled to at most 1568 px high. One Chrome process starts with the first screenshot, renders one page at a time, quits after 5 idle minutes and with the service; screenshots of a version are cached. The service finds Chrome by `ARTIFACTS_CHROME`, else under the usual names (`google-chrome`, `chromium`, `chromium-browser`, …) and paths (`/Applications/Google Chrome.app`). Without it, everything works as before: the tools leave the images out and say why only when the agent asked for one. Images cost the agent context (about 1,500 tokens each); `screenshot: "none"` skips them. `GET /api/artifacts/<id>/versions/<v>/screenshot?width=&full=true` returns the JPEG (`501` without Chrome), `GET /api/artifacts/<id>/comments/<comment>/screenshot` a comment's drawing.
+
 **Errors in the page:** while you look at a page, the viewer notices JavaScript errors, failed loads and requests blocked by the CSP. It shows them in the top bar and reports them to the agent: a waiting agent returns at once, other tools mention them, and `read_artifact` lists them.
 
 **Resource checks on publish:** before anyone looks at a page, `publish_artifact` checks its external resources. Files on the allowed CDNs get a `HEAD` request (redirects are followed only within those hosts), so a guessed library version that does not exist shows up as "CDN resource returned 404". URLs on any other host are reported as blocked by the CSP, without a request. The warnings come with the tool result; publishing still succeeds.
@@ -76,7 +80,7 @@ The agent then calls `push_data({ id, key: "log", data: "step 3 done", mode: "ap
 
 MCP tools cannot notify the agent on their own. Every tool result therefore ends with a note when an artifact of the agent's current project has open comments or browser errors on its latest version. Agents without a project (e.g. over HTTP) see these notes for artifacts updated or commented on within the last 24 hours.
 
-Every artifact page loads a small script from the raw origin first (`/_wa/frame.js`). It reports errors, handles pointing and passes on live data, and talks to the viewer only through `postMessage`. The stored HTML is not changed, and the script tag is inserted without adding a line, so line numbers in error messages match the source.
+Every artifact page loads a small script from the raw origin first (`/_wa/frame.js`). It reports errors, handles pointing and the scroll position for drawings, passes on live data, and talks to the viewer only through `postMessage`. The stored HTML is not changed, and the script tag is inserted without adding a line, so line numbers in error messages match the source.
 
 ## Tools
 
@@ -84,13 +88,13 @@ Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
 
 | Tool | Purpose |
 |---|---|
-| `publish_artifact(path \| html, title, id?)` | Without `id` a new artifact (`title` required), with `id` a new version of the same URL (`title` optional). Identical HTML and title return the existing version instead of creating a new one. Warns about missing CDN files and blocked hosts. `path` is preferred: the agent edits its file and a revision costs only the edit |
+| `publish_artifact(path \| html, title, id?, screenshot?, full_page?)` | Without `id` a new artifact (`title` required), with `id` a new version of the same URL (`title` optional). Identical HTML and title return the existing version instead of creating a new one. Warns about missing CDN files and blocked hosts. `path` is preferred: the agent edits its file and a revision costs only the edit. With Chrome, returns a screenshot: `screenshot` is `"desktop"` (default), `"mobile"`, `"both"` or `"none"`; `full_page` captures the whole page |
 | `push_data(id, data, key?, mode?)` | Sends any JSON value (max 1 MB) to a published page without republishing; the page reads it with `webArtefacts.onData`. `key` (default `"default"`) names a channel; `mode` `"replace"` (default) sets the value, `"append"` adds `data` to the list under `key`, keeping the newest 1000 items within 1 MB. Answers with one short line |
 | `list_artifacts(all_projects?, limit?)` | The most recently updated artifacts (default 20, max 100) of the current project (the agent's git repository or working directory), or of all projects. One compact line each, with open comment and browser error counts |
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
-| `read_artifact(id, version?, save_to?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten |
+| `read_artifact(id, version?, save_to?, screenshot?, full_page?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten. `screenshot` as for `publish_artifact`, but `"none"` by default |
 | `ask_user(title, questions, intro_html?, id?)` | Publishes (with `id`: a new version of) a page of questions generated from a schema: `choice` (options with label, description and an optional `html` preview, `multiple`), `rank`, `scale` (`min`, `max`, `step`, end labels), `text` (single line or `multiline`) and `review` (approve or reject each item, with a comment). Each question has an `id`, optionally `required` and a `default`. Then `wait_for_comments` returns the answers |
-| `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at and the answers sent with it (`answers`, keyed by question id) |
+| `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at, the answers sent with it (`answers`, keyed by question id) and the user's drawing: its shapes in page pixels and, with Chrome, the rendered drawing as an image (the last 4 drawings). `wait_for_comments` returns answers and drawings the same way |
 | `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call, with their answers like `read_comments`. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors. On timeout it says whether the page is open in the viewer, in which version, visible or not, and with how many unsent drafts, and whether to wait again or ask in the chat |
 | `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer. Reports comment ids that do not belong to the artifact |
 
@@ -116,6 +120,7 @@ Data lives in `~/.local/share/web-artefacts` (SQLite plus HTML files). Settings 
 | `ARTIFACTS_AUTOSTART` | 1 | `0`: the `mcp` command never starts the service |
 | `ARTIFACTS_FRAME_ANCESTORS` | none | Origins that may embed the viewer, e.g. `http://127.0.0.1:7317` |
 | `ARTIFACTS_URL` | `http://<host>:<port>` | Where the CLI and the stdio MCP server reach the service, e.g. one behind a proxy |
+| `ARTIFACTS_CHROME` | found automatically | Chrome or Chromium for screenshots: a path, or a name looked up on `PATH`. `0` turns screenshots off |
 | `ARTIFACTS_HOST` | 127.0.0.1 | Address the service listens on. **Warning:** any address other than loopback exposes the unauthenticated API and `/mcp` to the network (see [Security](#security)); the service warns at startup |
 
 ### Showing artifacts next to their agent
@@ -140,13 +145,14 @@ When `npx` picks up a newer version, the MCP server replaces an older background
 - The service binds to 127.0.0.1 by default, checks the `Host` header (DNS rebinding) and rejects state-changing requests from foreign origins (CSRF). This keeps web pages in your browser out.
 - There is no authentication beyond that. Anything that can open a connection to the port can use the HTTP API and `/mcp` without a token: other users on the same machine, and containers or sandboxed agents that reach the host's loopback interface. They can list, search and read all artifacts and comments, publish new artifacts and versions, push live data to pages, write and resolve comments, archive artifacts and delete archived ones.
 - `publish_artifact` with `path` reads the file on the machine the service (HTTP) or the MCP server (stdio) runs on. It accepts only regular files whose name ends in `.html` or `.htm`, also after resolving symlinks, of at most 10 MB. Over `/mcp`, anyone who can reach the port can therefore read such files that the service's user can read.
+- For screenshots, the service runs headless Chrome against artifact pages, as its own user. Pages load from the raw origin with the same CSP and sandbox as in the viewer, so they can reach only the allowed CDNs, and Chrome is controlled through a pipe, not a debugging port other local users could connect to. Still, artifact code (which agents write, and which anyone who can reach the port can publish) then runs in a browser on your machine even when nobody opens the viewer; a Chrome exploit would run as the service's user. `ARTIFACTS_CHROME=0` turns screenshots off.
 - `ARTIFACTS_HOST` with an address other than loopback (e.g. `0.0.0.0`) makes all of this reachable from the network. Use it only on a network you trust completely.
 
 ## Development
 
 ```sh
 npm install
-npm test               # API, isolation, CLI and MCP end-to-end tests
+npm test               # API, isolation, CLI and MCP end-to-end tests; the real-Chrome screenshot test skips without Chrome
 npm run typecheck
 npm run dev            # service from src/ with --watch
 npm run build          # bundles everything into dist/cli.js (also runs before npm pack/publish)

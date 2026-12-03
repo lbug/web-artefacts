@@ -587,7 +587,7 @@ test("migrations are versioned and idempotent", async () => {
   const { cfg } = setup();
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(cfg.dataDir, "artifacts.db"));
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
   db.close();
   openSql(cfg.dataDir); // reopening must not fail or re-run migrations
 });

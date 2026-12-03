@@ -8,7 +8,7 @@ import { isAbsolute, resolve } from "node:path";
 import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { MAX_HTML_BYTES } from "../src/config.ts";
-import { parseId } from "../src/store.ts";
+import { parseId, type Annotation } from "../src/store.ts";
 import { VERSION } from "../src/version.ts";
 import { askPage, checkQuestions, QuestionSchema } from "./ask.ts";
 import { checkResources } from "./resources.ts";
@@ -29,6 +29,8 @@ If the user explicitly says otherwise ("just show it", "wait for my feedback"), 
 Comments can carry an anchor { selector, text }: the element the user pointed at in the version the comment was written on.
 
 While the viewer shows a page, it reports JavaScript errors, failed loads and requests blocked by the CSP. They end wait_for_comments, show up in notes and in read_artifact. Fix them in a new version; the user may not notice them.
+
+When the service has Chrome, publish_artifact returns a screenshot of the page: look at it and fix visual problems (overlapping or cut-off content, broken layout, unreadable contrast) in a new version before you hand the page to the user. Comments can carry a drawing, boxes and arrows the user drew over the page; you then also get the page with the drawing on it.
 
 Asking for decisions or values (pick one of several drafts, rank options, set a number, approve or reject items): use ask_user, then wait_for_comments; comments carry the answers as JSON keyed by question id. Custom pages can send answers too: parent.postMessage({ type: "web-artefacts:answer", key: "draft", value: "b", label: "Draft B" }, "*") – value is any JSON value, a new answer with the same key replaces the earlier one, and answers go out with the user's next comment.
 
@@ -60,8 +62,14 @@ const HINT_WINDOW_HOURS = 24;
 /** search_artifacts returns at most this many hits. */
 const MAX_HITS = 10;
 
+/** At most this many drawings come as images with one read_comments or wait_for_comments result. */
+const MAX_DRAWING_IMAGES = 4;
+
+type TextContent = { type: "text"; text: string };
+type ImageContent = { type: "image"; data: string; mimeType: string };
+
 type ToolResult = {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<TextContent | ImageContent>;
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 };
@@ -89,6 +97,25 @@ async function api<T>(fetchApi: Fetch, path: string, init?: RequestInit): Promis
   return (res.headers.get("content-type")?.includes("json") ? JSON.parse(body) : body) as T;
 }
 
+/** A screenshot from the service; `unavailable` when it has no Chrome (501). */
+async function fetchScreenshot(fetchApi: Fetch, path: string): Promise<{ image: ImageContent } | { error: string; unavailable: boolean }> {
+  const res = await fetchApi(path);
+  if (!res.ok) {
+    const error = ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}`;
+    return { error, unavailable: res.status === 501 };
+  }
+  const data = Buffer.from(await res.arrayBuffer()).toString("base64");
+  return { image: { type: "image", data, mimeType: res.headers.get("content-type")?.split(";")[0] ?? "image/jpeg" } };
+}
+
+const SCREENSHOT_WIDTHS = { desktop: [1280], mobile: [390], both: [1280, 390], none: [] } as const;
+
+const screenshotParams = {
+  screenshot: z.enum(["none", "desktop", "mobile", "both"]).optional()
+    .describe("Screenshot(s) of the rendered page: desktop is 1280 px wide, mobile 390 px. Each image costs context (about 1,500 tokens); \"none\" skips them"),
+  full_page: z.boolean().optional().describe("Capture the whole page (up to 4000 px high) instead of the first screen"),
+};
+
 interface Comment {
   id: number;
   version: number;
@@ -100,6 +127,22 @@ interface Comment {
   anchor: { selector: string; text: string } | null;
   reply_to: number[] | null;
   answers: Record<string, { value: unknown; label?: string }> | null;
+  annotation: Annotation | null;
+}
+
+/** A drawing for the agent: the shapes in page pixels (scroll included), with the element each one points at. */
+function formatDrawing({ width, height, scroll, shapes }: Annotation) {
+  const x = (n: number) => Math.round(n * width + scroll.x);
+  const y = (n: number) => Math.round(n * height + scroll.y);
+  return {
+    viewport: `${width}x${height}`,
+    shapes: shapes.map((s) => ({
+      ...(s.type === "rect"
+        ? { rect: [x(s.x), y(s.y), Math.round(s.w * width), Math.round(s.h * height)] }
+        : { arrow: [x(s.x1), y(s.y1), x(s.x2), y(s.y2)] }),
+      ...(s.element ? { element: s.element } : {}),
+    })),
+  };
 }
 
 interface BrowserError {
@@ -154,8 +197,9 @@ interface ArtifactSummary {
 const idParam = z.string().describe("Artifact id (the last path segment of the viewer URL …/a/<id>) or the viewer URL itself");
 
 // Some clients (e.g. Claude Code) show the model only structuredContent when a
-// tool declares an outputSchema, so every instruction that lives in the text
-// result is repeated here as `next_step` / `note`.
+// tool declares an outputSchema. publish_artifact and ask_user declare none, so
+// their screenshots in content reach the model; structuredContent still repeats
+// every instruction of the text result as `next_step` / `note`.
 const PublishedSchema = z.object({
   id: z.string(),
   version: z.number().int(),
@@ -289,7 +333,7 @@ export function createMcpServer(opts: {
         if (hint !== "none") {
           const skip = hint === "except-self" ? (args as { id?: string }).id : undefined;
           const note = await openCommentsHint(skip);
-          result.content[0].text += note;
+          if (result.content[0].type === "text") result.content[0].text += note;
           if (note && result.structuredContent) result.structuredContent.note = note.replace(/^\s*---\s*/, "");
         }
         return result;
@@ -299,22 +343,38 @@ export function createMcpServer(opts: {
     };
   }
 
+  // Screenshots of a version, each after a caption. Without Chrome there are
+  // none, with a note only when the agent asked for them explicitly.
+  async function screenshotContent(id: string, version: number, requested: keyof typeof SCREENSHOT_WIDTHS | undefined, fallback: keyof typeof SCREENSHOT_WIDTHS, full = false) {
+    const content: ToolResult["content"] = [];
+    for (const width of SCREENSHOT_WIDTHS[requested ?? fallback]) {
+      const shot = await fetchScreenshot(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/versions/${version}/screenshot?width=${width}${full ? "&full=true" : ""}`);
+      if ("image" in shot) {
+        content.push({ type: "text", text: `Screenshot of v${version}, ${width} px wide${full ? ", whole page" : ""}:` }, shot.image);
+        continue;
+      }
+      if (requested || !shot.unavailable) content.push({ type: "text", text: shot.error });
+      break;
+    }
+    return content;
+  }
+
   server.registerTool(
     "publish_artifact",
     {
       title: "Publish artifact",
       description:
-        "Publishes an HTML page to the artifact viewer and returns its URL. Without id a new artifact is created; with id a new version of the same URL is published (open viewers reload it live). Pass either path (a local .html or .htm file; preferred, so revisions only need small edits to the file) or html. Warns about CDN files that do not exist and resources on hosts the viewer blocks.",
+        "Publishes an HTML page to the artifact viewer and returns its URL. Without id a new artifact is created; with id a new version of the same URL is published (open viewers reload it live). Pass either path (a local .html or .htm file; preferred, so revisions only need small edits to the file) or html. Warns about CDN files that do not exist and resources on hosts the viewer blocks. When the service has Chrome, the result includes a desktop screenshot of the page to check its layout; images cost context, screenshot \"none\" skips them.",
       inputSchema: z.object({
         path: z.string().optional().describe("Path to a local .html or .htm file (absolute, or relative to the working directory)"),
         html: z.string().optional().describe("HTML content, if there is no file"),
         title: z.string().optional().describe("Title, 2–5 words. Required for new artifacts, optional for new versions"),
         id: z.string().optional().describe("Id of an existing artifact (last path segment of its URL …/a/<id>, or the URL itself) to publish a new version"),
+        ...screenshotParams,
       }),
-      outputSchema: PublishedSchema,
       annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    tool(async ({ path, html, title, id }, ctx) => {
+    tool(async ({ path, html, title, id, screenshot, full_page }, ctx) => {
       if (!!path === !!html) return fail("Pass exactly one of path or html.");
       let content = html!;
       if (path) {
@@ -322,7 +382,10 @@ export function createMcpServer(opts: {
         content = await readHtmlFile(isAbsolute(path) ? path : resolve(opts.cwd!, path));
       }
       if (!id && !title?.trim()) return fail("A new artifact needs a title (2–5 words).");
-      return publish(content, title, id, ctx, (res) => `Give the user this URL in your reply (also for new versions). For revisions call publish_artifact with id "${res.id}".`);
+      const result = await publish(content, title, id, ctx, (res) => `Give the user this URL in your reply (also for new versions). For revisions call publish_artifact with id "${res.id}".`);
+      const { id: published, version } = result.structuredContent as { id: string; version: number };
+      result.content.push(...(await screenshotContent(published, version, screenshot, "desktop", full_page)));
+      return result;
     }),
   );
 
@@ -338,7 +401,6 @@ export function createMcpServer(opts: {
         intro_html: z.string().optional().describe("HTML above the questions: context the user needs to answer"),
         id: z.string().optional().describe("Id of an existing artifact (or its URL) to publish the questions as its new version"),
       }),
-      outputSchema: PublishedSchema,
       annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
     tool(async ({ title, questions, intro_html, id }, ctx) => {
@@ -432,19 +494,24 @@ export function createMcpServer(opts: {
     "read_artifact",
     {
       title: "Read artifact",
-      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result.",
+      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result. With screenshot (needs Chrome on the service) it adds images of the rendered page; images cost context, so the default is \"none\".",
       inputSchema: z.object({
         id: idParam,
         version: z.number().int().positive().optional(),
         save_to: z.string().optional().describe("Absolute path of a new file: writes the full source there and returns only metadata, then continue with publish_artifact(path). Refuses to overwrite a file with other content. Not available over HTTP"),
+        ...screenshotParams,
       }),
       annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    tool(async ({ id, version, save_to }) => {
+    tool(async ({ id, version, save_to, screenshot, full_page }) => {
       if (save_to && !opts.cwd) return fail("save_to is only available over stdio, where the file is written on your machine.");
       if (save_to && !isAbsolute(save_to)) return fail("save_to must be an absolute path.");
       const meta = await api<ArtifactSummary>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}`);
       const v = version ?? meta.latest_version;
+      const withScreenshots = async (result: ToolResult) => {
+        result.content.push(...(await screenshotContent(id, v, screenshot, "none", full_page)));
+        return result;
+      };
       let html = await api<string>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/versions/${v}`);
       const { errors } = await api<{ errors: BrowserError[] }>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/errors?version=${v}`);
       const errorSection = errors.length ? `\nBrowser errors the viewer reported for this version:\n${formatErrors(errors)}\n` : "";
@@ -456,31 +523,46 @@ export function createMcpServer(opts: {
         });
         if (existing !== null && existing !== html) return fail(`${save_to} already exists with other content. Pass another path.`);
         if (existing === null) await writeFile(save_to, html, { flag: "wx" });
-        return text(`${heading}\nSaved the source (${html.length} characters) to ${save_to}. Edit that file and publish it with path and id "${id}".`);
+        return withScreenshots(text(`${heading}\nSaved the source (${html.length} characters) to ${save_to}. Edit that file and publish it with path and id "${id}".`));
       }
       if (html.length > MAX_READ_CHARS) {
         html = `${html.slice(0, MAX_READ_CHARS)}\n\n[… truncated: ${html.length - MAX_READ_CHARS} of ${html.length} characters omitted; pass save_to for the full source]`;
       }
-      return text(`${heading}\n${html}`);
+      return withScreenshots(text(`${heading}\n${html}`));
     }),
   );
 
   // Answers (from ask_user or web-artefacts:answer) as { <question id>: <value> }; their labels are for the viewer.
   const formatComments = (comments: Comment[]) =>
     JSON.stringify(
-      comments.map(({ id, version, author, body, created_at, resolved_at, anchor, answers }) => ({
+      comments.map(({ id, version, author, body, created_at, resolved_at, anchor, answers, annotation }) => ({
         id, version, author, body, created_at, ...(resolved_at ? { resolved_at } : {}), ...(anchor ? { anchor } : {}),
         ...(answers ? { answers: Object.fromEntries(Object.entries(answers).map(([key, a]) => [key, a.value])) } : {}),
+        ...(annotation ? { drawing: formatDrawing(annotation) } : {}),
       })),
       null,
       2,
     );
 
+  // Comments as JSON, followed by the drawings of the last few as images: the
+  // version at the user's width and scroll position, with the shapes on top.
+  // Without Chrome the shapes in the JSON have to do.
+  async function commentsResult(id: string, comments: Comment[], extra = ""): Promise<ToolResult> {
+    const result = text(formatComments(comments) + extra);
+    for (const c of comments.filter((c) => c.annotation).slice(-MAX_DRAWING_IMAGES)) {
+      const shot = await fetchScreenshot(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/comments/${c.id}/screenshot`);
+      if ("image" in shot) result.content.push({ type: "text", text: `Comment ${c.id}: the user's drawing on v${c.version}` }, shot.image);
+      else if (shot.unavailable) break;
+      else result.content.push({ type: "text", text: `Comment ${c.id}: ${shot.error}` });
+    }
+    return result;
+  }
+
   server.registerTool(
     "read_comments",
     {
       title: "Read comments",
-      description: "Reads the user's comments on an artifact. Default: only open (unresolved) ones.",
+      description: "Reads the user's comments on an artifact. Default: only open (unresolved) ones. A comment with a drawing lists its shapes in page pixels; when the service has Chrome, the page with the drawing on it follows as an image.",
       inputSchema: z.object({
         id: idParam,
         include_resolved: z.boolean().optional(),
@@ -492,7 +574,7 @@ export function createMcpServer(opts: {
         fetchApi,
         `/api/artifacts/${encodeURIComponent(id)}/comments?include_resolved=${include_resolved ? "true" : "false"}`,
       );
-      return text(comments.length ? formatComments(comments) : "No open comments.");
+      return comments.length ? commentsResult(id, comments) : text("No open comments.");
     }, "except-self"),
   );
 
@@ -518,7 +600,7 @@ export function createMcpServer(opts: {
         // applied the previous batch) are still unanswered: return them at once.
         const { comments } = await api<{ comments: Comment[] }>(fetchApi, `${base}?include_resolved=true`, { signal });
         const open = comments.filter((c) => !c.resolved_at && c.source !== "agent");
-        if (open.length > 0) return text(formatComments(open));
+        if (open.length > 0) return commentsResult(id, open);
         after = comments.at(-1)?.id ?? 0;
       }
       // Only errors reported from now on end the wait; known ones are in the notes.
@@ -556,7 +638,7 @@ export function createMcpServer(opts: {
       const errorNote = errors.length
         ? `The page reported errors in the viewer on v${errors[0].version}:\n${formatErrors(errors)}\nFix them in a new version.`
         : "";
-      if (comments.length > 0) return text(errorNote ? `${formatComments(comments)}\n\n${errorNote}` : formatComments(comments));
+      if (comments.length > 0) return commentsResult(id, comments, errorNote ? `\n\n${errorNote}` : "");
       if (errorNote) return text(`No new comment yet, but ${errorNote.charAt(0).toLowerCase()}${errorNote.slice(1)}`);
       return text(`No new comment within ${total} s (after_comment_id=${after}). ${presenceAdvice(presence)}`);
     }, "except-self"),

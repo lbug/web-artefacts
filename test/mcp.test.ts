@@ -45,7 +45,8 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   assert.deepEqual(listed.map((t) => t.name).sort(), ["ask_user", "list_artifacts", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
   for (const t of listed) assert.equal(t.annotations?.openWorldHint, false, t.name);
   assert.equal(listed.find((t) => t.name === "read_comments")!.annotations?.readOnlyHint, true);
-  assert.ok(listed.find((t) => t.name === "publish_artifact")!.outputSchema);
+  // No outputSchema: some clients would then show the model only structuredContent, without the screenshots.
+  for (const name of ["publish_artifact", "ask_user"]) assert.equal(listed.find((t) => t.name === name)!.outputSchema, undefined, name);
 
   // Relative path resolves against the agent's working directory.
   writeFileSync(join(dataDir, "page.html"), "<h1>v1</h1>");
