@@ -395,7 +395,7 @@ test("comments carry typed answers keyed by question, also without text", async 
     { body: "x", answers: { a: { label: "no value" } } },
     { body: "x", answers: { a: { value: null } } },
     { body: "x", answers: { a: { value: 1, label: 2 } } },
-    { body: "x", answers: { a: { value: "x".repeat(10_000) } } },
+    { body: "x", answers: { a: { value: "x".repeat(20_000) } } },
     { body: "x", answers: { ["k".repeat(101)]: { value: 1 } } },
     { body: "x", answers: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`q${i}`, { value: i }])) },
   ]) assert.equal((await post(json)).status, 400, JSON.stringify(json).slice(0, 80));

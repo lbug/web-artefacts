@@ -20,7 +20,7 @@ const MAX_SETTLE_SECONDS = 30;
 // Answers sent with a comment (public/answers.js applies the same limits in the viewer).
 const MAX_ANSWERS = 50;
 const MAX_ANSWER_KEY = 100;
-const MAX_ANSWER_JSON = 10_000;
+const MAX_ANSWER_JSON = 20_000;
 const MAX_ANSWER_LABEL = 2000;
 
 // Artifact HTML may load scripts, styles and fonts only from the allowed

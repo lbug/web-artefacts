@@ -7,7 +7,7 @@
 
 export const MAX_ANSWERS = 50;
 const MAX_KEY = 100;
-const MAX_JSON = 10_000;
+const MAX_JSON = 20_000;
 const MAX_LABEL = 2000;
 
 /** { key, value, label? } for an answer or choice message, null for anything else or invalid. value null removes the answer. */

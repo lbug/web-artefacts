@@ -27,7 +27,7 @@ test("invalid or oversized answer messages are ignored", () => {
     { type: "web-artefacts:answer", value: 1 },
     { type: "web-artefacts:answer", key: "", value: 1 },
     { type: "web-artefacts:answer", key: "k".repeat(101), value: 1 },
-    { type: "web-artefacts:answer", key: "big", value: "x".repeat(10_000) },
+    { type: "web-artefacts:answer", key: "big", value: "x".repeat(20_000) },
     { type: "web-artefacts:answer", key: "cyclic", value: cyclic },
     { type: "web-artefacts:answer", key: "n", value: 10n },
   ]) assert.equal(answerFromMessage(data), null, JSON.stringify(data, (_, v) => (typeof v === "bigint" ? "bigint" : v === cyclic ? "cyclic" : v))?.slice(0, 60));
