@@ -34,7 +34,10 @@ Setup, e.g. OpenCode:
 
 Environment:
   ARTIFACTS_PORT (4400), ARTIFACTS_RAW_PORT (port+1), ARTIFACTS_DATA_DIR,
-  ARTIFACTS_AUTOSTART=0 (the "mcp" command never starts the service)`;
+  ARTIFACTS_AUTOSTART=0 (the "mcp" command never starts the service),
+  ARTIFACTS_FRAME_ANCESTORS (origins that may embed the viewer),
+  ARTIFACTS_URL (where the CLI and "mcp" reach the service; default http://host:port),
+  ARTIFACTS_HOST (127.0.0.1; anything but loopback exposes the unauthenticated API)`;
 
 function openInBrowser(url: string) {
   const [cmd, args] =

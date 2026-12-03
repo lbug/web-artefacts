@@ -6,7 +6,7 @@ A local artifact viewer for coding agents. Your agent publishes HTML pages throu
 Agent (OpenCode, Claude Code, Codex, …)
    │  MCP: publish_artifact · wait_for_comments · resolve_comments · …
    ▼
-web-artefacts (Node, 127.0.0.1 only)
+web-artefacts (Node, 127.0.0.1 by default)
    ├─ :4400  viewer + API + /mcp   → gallery, versions, diff, comments, live reload
    └─ :4401  /raw/<id>/<v>         → artifact HTML on its own origin, sandboxed, strict CSP
 ```
@@ -26,7 +26,7 @@ One entry in your agent is enough. On its first tool call, the MCP server starts
 | Codex | in `~/.codex/config.toml`: `[mcp_servers.web-artefacts]`, `command = "npx"`, `args = ["-y", "web-artefacts", "mcp"]` |
 | Others (Cursor, Claude Desktop, LibreChat, …) | stdio server `npx -y web-artefacts mcp` |
 
-Agents that prefer a URL can use `http://127.0.0.1:4400/mcp` once the service runs (`npx web-artefacts start`). Over HTTP, `path` must be absolute.
+Agents that prefer a URL can use `http://127.0.0.1:4400/mcp` once the service runs (`npx web-artefacts start`). Over HTTP, `path` must be absolute. Over either transport it must name a regular `.html` or `.htm` file of at most 10 MB.
 
 ## Usage
 
@@ -77,7 +77,17 @@ npx web-artefacts stop       # stop the service
 npx web-artefacts serve      # run the service in the foreground (e.g. under systemd)
 ```
 
-Data lives in `~/.local/share/web-artefacts` (SQLite plus HTML files). Settings via environment variables: `ARTIFACTS_PORT` (4400), `ARTIFACTS_RAW_PORT` (port + 1), `ARTIFACTS_DATA_DIR`, `ARTIFACTS_AUTOSTART=0`, `ARTIFACTS_FRAME_ANCESTORS` (origins that may embed the viewer, e.g. `http://127.0.0.1:7317`; default: none).
+Data lives in `~/.local/share/web-artefacts` (SQLite plus HTML files). Settings via environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ARTIFACTS_PORT` | 4400 | Viewer, API and `/mcp` |
+| `ARTIFACTS_RAW_PORT` | port + 1 | Raw artifact origin |
+| `ARTIFACTS_DATA_DIR` | `~/.local/share/web-artefacts` | SQLite database, HTML files and log |
+| `ARTIFACTS_AUTOSTART` | 1 | `0`: the `mcp` command never starts the service |
+| `ARTIFACTS_FRAME_ANCESTORS` | none | Origins that may embed the viewer, e.g. `http://127.0.0.1:7317` |
+| `ARTIFACTS_URL` | `http://<host>:<port>` | Where the CLI and the stdio MCP server reach the service, e.g. one behind a proxy |
+| `ARTIFACTS_HOST` | 127.0.0.1 | Address the service listens on. **Warning:** any address other than loopback exposes the unauthenticated API and `/mcp` to the network (see [Security](#security)); the service warns at startup |
 
 ### Showing artifacts next to their agent
 
@@ -95,7 +105,10 @@ When `npx` picks up a newer version, the MCP server replaces an older background
 
 - Artifact HTML runs in `<iframe sandbox="allow-scripts">` on its own origin (port 4401). It cannot reach the viewer, the API, cookies or localStorage.
 - CSP on raw responses: scripts and styles inline or from cdnjs, jsDelivr, unpkg and esm.sh; fonts from Google Fonts; network access only to these CDNs; no form targets.
-- The service binds to 127.0.0.1 only, checks the `Host` header (DNS rebinding) and rejects state-changing requests from foreign origins (CSRF). There is no further authentication: any local process can use the API.
+- The service binds to 127.0.0.1 by default, checks the `Host` header (DNS rebinding) and rejects state-changing requests from foreign origins (CSRF). This keeps web pages in your browser out.
+- There is no authentication beyond that. Anything that can open a connection to the port can use the HTTP API and `/mcp` without a token: other users on the same machine, and containers or sandboxed agents that reach the host's loopback interface. They can list, search and read all artifacts and comments, publish new artifacts and versions, and write and resolve comments.
+- `publish_artifact` with `path` reads the file on the machine the service (HTTP) or the MCP server (stdio) runs on. It accepts only regular files whose name ends in `.html` or `.htm`, also after resolving symlinks, of at most 10 MB. Over `/mcp`, anyone who can reach the port can therefore read such files that the service's user can read.
+- `ARTIFACTS_HOST` with an address other than loopback (e.g. `0.0.0.0`) makes all of this reachable from the network. Use it only on a network you trust completely.
 
 ## Development
 

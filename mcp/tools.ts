@@ -2,10 +2,12 @@
 // Streamable HTTP endpoint (/mcp). Tools talk to the artifact service through
 // its HTTP API, so the same code works in and out of process.
 
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { MAX_HTML_BYTES } from "../src/config.ts";
 import { VERSION } from "../src/version.ts";
 import { checkResources } from "./resources.ts";
 
@@ -156,6 +158,27 @@ const SearchSchema = z.object({
   note: z.string().optional(),
 });
 
+const isHtmlFile = (path: string) => /\.html?$/i.test(path);
+
+// Over HTTP, any client that reaches the port picks the path, so publishing
+// must not read arbitrary files: only regular .html/.htm files (also after
+// resolving symlinks) up to the size the service accepts.
+async function readHtmlFile(path: string): Promise<string> {
+  if (!isHtmlFile(path)) throw new Error("path must point to an .html or .htm file.");
+  const real = await realpath(path);
+  if (!isHtmlFile(real)) throw new Error("path must point to an .html or .htm file (also after resolving symlinks).");
+  // O_NONBLOCK: opening a FIFO must not hang; the checks below reject it.
+  const file = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile()) throw new Error("path must point to a regular file.");
+    if (info.size > MAX_HTML_BYTES) throw new Error("The file is larger than 10 MB.");
+    return await file.readFile("utf8");
+  } finally {
+    await file.close();
+  }
+}
+
 // Every tool here only touches the local artifact service.
 const LOCAL = { openWorldHint: false } as const;
 
@@ -227,9 +250,9 @@ export function createMcpServer(opts: {
     {
       title: "Publish artifact",
       description:
-        "Publishes an HTML page to the artifact viewer and returns its URL. Without id a new artifact is created; with id a new version of the same URL is published (open viewers reload it live). Pass either path (a local .html file; preferred, so revisions only need small edits to the file) or html. Warns about CDN files that do not exist and resources on hosts the viewer blocks.",
+        "Publishes an HTML page to the artifact viewer and returns its URL. Without id a new artifact is created; with id a new version of the same URL is published (open viewers reload it live). Pass either path (a local .html or .htm file; preferred, so revisions only need small edits to the file) or html. Warns about CDN files that do not exist and resources on hosts the viewer blocks.",
       inputSchema: z.object({
-        path: z.string().optional().describe("Path to a local HTML file (absolute, or relative to the working directory)"),
+        path: z.string().optional().describe("Path to a local .html or .htm file (absolute, or relative to the working directory)"),
         html: z.string().optional().describe("HTML content, if there is no file"),
         title: z.string().optional().describe("Title, 2–5 words. Required for new artifacts, optional for new versions"),
         id: z.string().optional().describe("Id of an existing artifact (last path segment of its URL …/a/<id>) to publish a new version"),
@@ -242,7 +265,7 @@ export function createMcpServer(opts: {
       let content = html!;
       if (path) {
         if (!isAbsolute(path) && !opts.cwd) return fail("path must be absolute.");
-        content = await readFile(isAbsolute(path) ? path : resolve(opts.cwd!, path), "utf8");
+        content = await readHtmlFile(isAbsolute(path) ? path : resolve(opts.cwd!, path));
       }
       // Runs while the version is saved, so it adds little or no latency.
       const checking = checkResources(content);

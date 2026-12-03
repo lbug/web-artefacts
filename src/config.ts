@@ -3,6 +3,9 @@ import { join } from "node:path";
 
 // Viewer and raw HTML are served on two ports so they are different origins:
 // artifact JavaScript can never reach the viewer's API or DOM.
+/** Largest artifact HTML the service accepts. */
+export const MAX_HTML_BYTES = 10 * 1024 * 1024;
+
 export interface Config {
   host: string;
   viewerPort: number;
@@ -32,3 +35,6 @@ export function loadConfig(env = process.env): Config {
 
 export const viewerOrigin = (cfg: Config) => `http://${cfg.host}:${cfg.viewerPort}`;
 export const rawOrigin = (cfg: Config) => `http://${cfg.host}:${cfg.rawPort}`;
+
+/** Whether the service listens on the loopback interface only. */
+export const isLoopback = (host: string) => /^(localhost|127(\.\d{1,3}){3}|::1|\[::1\])$/i.test(host);
