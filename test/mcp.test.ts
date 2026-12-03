@@ -42,11 +42,15 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
 
   assert.equal(client.getNegotiatedProtocolVersion(), "2026-07-28");
   const listed = (await client.listTools()).tools;
-  assert.deepEqual(listed.map((t) => t.name).sort(), ["ask_user", "list_artifacts", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
+  assert.deepEqual(listed.map((t) => t.name).sort(), ["ask_user", "list_artifacts", "page_kit", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
   for (const t of listed) assert.equal(t.annotations?.openWorldHint, false, t.name);
   assert.equal(listed.find((t) => t.name === "read_comments")!.annotations?.readOnlyHint, true);
   // No outputSchema: some clients would then show the model only structuredContent, without the screenshots.
   for (const name of ["publish_artifact", "ask_user"]) assert.equal(listed.find((t) => t.name === name)!.outputSchema, undefined, name);
+  assert.equal(listed.find((t) => t.name === "page_kit")!.annotations?.readOnlyHint, true);
+  assert.match(textOf(await client.callTool({ name: "page_kit", arguments: {} })), /^- walkthrough: /m);
+  const kitError = (await client.callTool({ name: "page_kit", arguments: { recipes: ["nope"] } })) as TextResult;
+  assert.equal(kitError.isError, true);
 
   // Relative path resolves against the agent's working directory.
   writeFileSync(join(dataDir, "page.html"), "<h1>v1</h1>");
