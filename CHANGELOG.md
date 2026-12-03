@@ -4,6 +4,8 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-03
+
 ### Added
 - Screenshots: with Chrome or Chromium on the machine (`ARTIFACTS_CHROME` picks one, `0` turns it off), `publish_artifact` returns a screenshot of the new version, so the agent sees its layout; `read_artifact` on request (`screenshot`, `full_page`). Pages fed by `push_data` are rendered with their data. `GET /api/artifacts/:id/versions/:v/screenshot`.
 - Drawings: "Draw" in the viewer puts boxes and arrows over the preview and attaches them to a comment, also without text. The agent gets the shapes with the elements under them and, with Chrome, the page with the drawing on it.
