@@ -616,6 +616,27 @@ async function renderViewer(id) {
     else frame.addEventListener("load", () => fn(frame.contentWindow), { once: true });
   }
 
+  // Live data the agent pushes (push_data) goes to the page in every frame on
+  // the stage: all current values once its page has loaded, then each update.
+  // Compare panes get it too, so both versions show the same data.
+  let liveData = new Map(); // key -> latest value
+  const loadedFrames = new WeakSet();
+  function sendData(values, frames = [...stage.querySelectorAll("iframe")].filter((f) => loadedFrames.has(f))) {
+    if (values.size === 0) return;
+    for (const f of frames) f.contentWindow?.postMessage({ type: "web-artefacts:data", values: Object.fromEntries(values) }, "*");
+  }
+  // Also after the page reloads itself.
+  function feedData(frame) {
+    frame.addEventListener("load", () => {
+      loadedFrames.add(frame);
+      sendData(liveData, [frame]);
+    });
+  }
+  async function loadData() {
+    liveData = new Map(Object.entries(await api(`/api/artifacts/${id}/data`)));
+    sendData(liveData);
+  }
+
   // Pointing: the frame script marks the element under the pointer and reports the clicked one.
   let picking = false;
   function setPicking(on) {
@@ -735,6 +756,7 @@ async function renderViewer(id) {
     flushErrors();
     frameVersion = v.version;
     frame.addEventListener("load", () => { frameReady = true; }, { once: true });
+    feedData(frame);
     frameErrors = [];
     renderErrors();
     setPicking(false);
@@ -772,6 +794,7 @@ async function renderViewer(id) {
       const frame = iframe.cloneNode();
       frame.src = state.meta.versions.find((x) => x.version === version).raw_url;
       frame.title = `Artifact v${version}`;
+      feedData(frame);
       return h("div", { class: "pane" }, h("div", { class: "label" }, label), frame);
     };
     stage.replaceChildren(h("div", { class: "compare" }, pane(oldV, select), pane(newV, h("strong", {}, `v${newV}`))));
@@ -863,6 +886,12 @@ async function renderViewer(id) {
   events.addEventListener("hello", (e) => { // resync after reconnects
     showListening(JSON.parse(e.data).listening === true);
     loadMeta().catch(() => {});
+    loadData().catch(() => {});
+  });
+  events.addEventListener("data", (e) => {
+    const { key, value } = JSON.parse(e.data);
+    liveData.set(key, value);
+    sendData(new Map([[key, value]]));
   });
   events.addEventListener("listening", (e) => setListening(JSON.parse(e.data).listening));
   events.addEventListener("version", async (e) => {

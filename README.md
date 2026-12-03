@@ -55,9 +55,20 @@ In the feedback loop, the comment panel shows whether the agent is currently wai
 
 **Choices from the page:** artifact code can call `parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*")`. The viewer shows each choice as a removable chip next to the comment box and sends all of them with the user's next comment; nothing is sent without the user. A choice with the same `key` replaces the previous one, choices without a key add up.
 
+**Live data:** for a page that changes while the agent works, e.g. the progress of a running migration, test results coming in or a graph filling up during exploration, the agent publishes the page once and then sends updates with `push_data` instead of republishing the HTML. Open viewers pass each update to the page at once, without a reload. The page reads the data with `webArtefacts.onData(key, callback)`, which calls back with the current value right away (if there is one) and on every update, or `webArtefacts.data(key)` for the latest value:
+
+```html
+<ul id="log"></ul>
+<script>
+  webArtefacts.onData("log", (items) => log.replaceChildren(...items.map((t) => Object.assign(document.createElement("li"), { textContent: t }))));
+</script>
+```
+
+The agent then calls `push_data({ id, key: "log", data: "step 3 done", mode: "append" })`. The latest value per key is stored with the artifact, not a version, so a reload, a later viewer and new versions all get it. Compare mode passes it to both versions. The data only reaches the page through the viewer: the page accepts it only from the viewer that embeds it, and a page opened on its own ("↗ Tab") gets none (`onData` then never calls back).
+
 MCP tools cannot notify the agent on their own. Every tool result therefore ends with a note when an artifact of the agent's current project has open comments or browser errors on its latest version. Agents without a project (e.g. over HTTP) see these notes for artifacts updated or commented on within the last 24 hours.
 
-Every artifact page loads a small script from the raw origin first (`/_wa/frame.js`). It reports errors and handles pointing, and talks to the viewer only through `postMessage`. The stored HTML is not changed, and the script tag is inserted without adding a line, so line numbers in error messages match the source.
+Every artifact page loads a small script from the raw origin first (`/_wa/frame.js`). It reports errors, handles pointing and passes on live data, and talks to the viewer only through `postMessage`. The stored HTML is not changed, and the script tag is inserted without adding a line, so line numbers in error messages match the source.
 
 ## Tools
 
@@ -66,6 +77,7 @@ Every `id` parameter also accepts the viewer URL (`…/a/<id>`).
 | Tool | Purpose |
 |---|---|
 | `publish_artifact(path \| html, title, id?)` | Without `id` a new artifact (`title` required), with `id` a new version of the same URL (`title` optional). Identical HTML and title return the existing version instead of creating a new one. Warns about missing CDN files and blocked hosts. `path` is preferred: the agent edits its file and a revision costs only the edit |
+| `push_data(id, data, key?, mode?)` | Sends any JSON value (max 1 MB) to a published page without republishing; the page reads it with `webArtefacts.onData`. `key` (default `"default"`) names a channel; `mode` `"replace"` (default) sets the value, `"append"` adds `data` to the list under `key`, keeping the newest 1000 items within 1 MB. Answers with one short line |
 | `list_artifacts(all_projects?, limit?)` | The most recently updated artifacts (default 20, max 100) of the current project (the agent's git repository or working directory), or of all projects. One compact line each, with open comment and browser error counts |
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
 | `read_artifact(id, version?, save_to?)` | HTML source of a version, plus the browser errors reported for it. With `save_to` (an absolute path; stdio only) the full source goes into that file instead of the result; an existing file with other content is never overwritten |
@@ -104,6 +116,7 @@ For tools that show sessions of agents, e.g. a terminal cockpit:
 - When the agent runs with `COCKPIT_SESSION` in its environment, the stdio MCP server stores it with every version it publishes (`latest_session`). `GET /api/artifacts?session=<id>` lists the artifacts a session worked on.
 - `GET /api/events` is a server-sent event stream for all artifacts: `created`, `version`, `comment`, `resolved`, `listening` (an agent starts or stops waiting for comments) and `errors`. Each event carries the artifact's current state, including `latest_session`, `url` and `listening`.
 - `GET /api/artifacts/<id>/presence` says who has an artifact open: `{ viewers, visible, drafts, versions }` (open tabs, how many of them are visible, unsent drafts, versions shown). Drafts are shared by the tabs of a browser, so `drafts` is the highest count a tab reported, not the sum. The comments long-poll carries the same object as `presence`. Viewers report with `POST /api/artifacts/<id>/presence` and `{ viewer, version, visible, drafts }`, or `{ viewer, gone: true }` when the page closes.
+- `PUT /api/artifacts/<id>/data/<key>` with `{ "data": …, "mode": "append" }` (mode optional, default `"replace"`) pushes live data to a page, like `push_data`; keys are 1–64 letters, digits, `_`, `-` or `.`. `GET /api/artifacts/<id>/data` returns all keys with their latest values, `GET /api/artifacts/<id>/data/<key>` one value (`404` if none). The artifact's own event stream (`/api/artifacts/<id>/events`) sends each update as a `data` event with `{ key, value }`; `/api/events` leaves them out.
 - `ARTIFACTS_FRAME_ANCESTORS` lets such a tool embed the viewer page in an iframe.
 - `POST /api/artifacts/<id>/archive` with `{"archived": true}` or `false` archives or unarchives an artifact. `GET /api/artifacts` and `GET /api/search` leave archived artifacts out; with `archived=true` they return only those. `DELETE /api/artifacts/<id>` deletes an archived artifact for good (`409` for active ones); `prune` uses it.
 
@@ -116,7 +129,7 @@ When `npx` picks up a newer version, the MCP server replaces an older background
 - Artifact HTML runs in `<iframe sandbox="allow-scripts">` on its own origin (port 4401). It cannot reach the viewer, the API, cookies or localStorage.
 - CSP on raw responses: scripts and styles inline or from cdnjs, jsDelivr, unpkg and esm.sh; fonts from Google Fonts; network access only to these CDNs; no form targets.
 - The service binds to 127.0.0.1 by default, checks the `Host` header (DNS rebinding) and rejects state-changing requests from foreign origins (CSRF). This keeps web pages in your browser out.
-- There is no authentication beyond that. Anything that can open a connection to the port can use the HTTP API and `/mcp` without a token: other users on the same machine, and containers or sandboxed agents that reach the host's loopback interface. They can list, search and read all artifacts and comments, publish new artifacts and versions, write and resolve comments, archive artifacts and delete archived ones.
+- There is no authentication beyond that. Anything that can open a connection to the port can use the HTTP API and `/mcp` without a token: other users on the same machine, and containers or sandboxed agents that reach the host's loopback interface. They can list, search and read all artifacts and comments, publish new artifacts and versions, push live data to pages, write and resolve comments, archive artifacts and delete archived ones.
 - `publish_artifact` with `path` reads the file on the machine the service (HTTP) or the MCP server (stdio) runs on. It accepts only regular files whose name ends in `.html` or `.htm`, also after resolving symlinks, of at most 10 MB. Over `/mcp`, anyone who can reach the port can therefore read such files that the service's user can read.
 - `ARTIFACTS_HOST` with an address other than loopback (e.g. `0.0.0.0`) makes all of this reachable from the network. Use it only on a network you trust completely.
 

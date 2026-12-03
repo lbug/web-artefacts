@@ -3,6 +3,49 @@
 // comment. It talks to the viewer only through postMessage; the page stays
 // sandboxed and cannot reach the viewer or the API.
 (() => {
+  // ---------- live data ----------
+
+  // Data an agent pushes with push_data arrives from the viewer, keyed by
+  // channel: webArtefacts.onData(key, callback) calls back with the current
+  // value at once if there is one, then on every update; webArtefacts.data(key)
+  // returns the latest value. This script runs before any script of the page,
+  // and values that arrive before a page registers are kept for it.
+  // Opened on its own (↗ Tab), a page gets no data: there is no viewer.
+  const VIEWER_ORIGINS = /*VIEWER_ORIGINS*/[]; // filled in by the server
+  const values = new Map();
+  const callbacks = new Map(); // key -> Set of callbacks
+  // A failing callback must not stop the others; rethrown, it is reported like any page error.
+  const deliver = (fn, value) => {
+    try {
+      fn(value);
+    } catch (e) {
+      setTimeout(() => { throw e; });
+    }
+  };
+  window.webArtefacts = Object.assign(window.webArtefacts ?? {}, {
+    /** Calls `callback` with the value under `key` now (if any) and on every update. Returns a function that stops it. */
+    onData(key, callback) {
+      if (typeof key === "function") [key, callback] = ["default", key];
+      if (typeof callback !== "function") throw new TypeError("webArtefacts.onData(key, callback) needs a callback function");
+      if (!callbacks.has(key)) callbacks.set(key, new Set());
+      callbacks.get(key).add(callback);
+      if (values.has(key)) deliver(callback, values.get(key));
+      return () => void callbacks.get(key).delete(callback);
+    },
+    /** The latest value under `key` ("default" if omitted), or undefined. */
+    data: (key = "default") => values.get(key),
+  });
+  // Only the viewer that embeds this page may feed it.
+  window.addEventListener("message", (e) => {
+    if (window.parent === window || e.source !== window.parent || !VIEWER_ORIGINS.includes(e.origin)) return;
+    const { type, values: update } = e.data ?? {};
+    if (type !== "web-artefacts:data" || !update || typeof update !== "object") return;
+    for (const [key, value] of Object.entries(update)) {
+      values.set(key, value);
+      for (const fn of [...(callbacks.get(key) ?? [])]) deliver(fn, value);
+    }
+  });
+
   if (window.parent === window) return; // opened on its own, not in the viewer
   const send = (message) => window.parent.postMessage(message, "*");
 
