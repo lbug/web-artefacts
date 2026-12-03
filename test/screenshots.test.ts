@@ -199,7 +199,7 @@ test("MCP results carry screenshots and drawings as image content", async (t) =>
   const published = await client.callTool({ name: "publish_artifact", arguments: { html: "<h1>Hello</h1>", title: "Shot" } });
   const id = (published.structuredContent as { id: string }).id;
   assert.deepEqual(contentOf(published).map((c) => c.type), ["text", "text", "image"]);
-  assert.equal(contentOf(published)[1].text, "Screenshot of v1, 1280 px wide:");
+  assert.match(contentOf(published)[1].text!, /^Screenshot of v1, 1280 px wide – check the layout .*:$/);
   assert.deepEqual(images(published)[0], { type: "image", mimeType: "image/jpeg", data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]).toString("base64") });
   assert.match(shots.calls[0].url, new RegExp(`^http://127\\.0\\.0\\.1:${cfg.rawPort}/raw/${id}/1\\?c=`));
   assert.deepEqual({ ...shots.calls[0], url: "" }, { url: "", width: 1280, height: 800, full: false });
@@ -214,7 +214,7 @@ test("MCP results carry screenshots and drawings as image content", async (t) =>
   assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id } })).length, 0);
   const mobile = await client.callTool({ name: "read_artifact", arguments: { id, version: 2, screenshot: "mobile" } });
   assert.equal(images(mobile).length, 1);
-  assert.equal(contentOf(mobile).at(-2)!.text, "Screenshot of v2, 390 px wide:");
+  assert.match(contentOf(mobile).at(-2)!.text!, /^Screenshot of v2, 390 px wide – /);
 
   // A comment with a drawing comes back with the version it was drawn on, at
   // the user's width and scroll position, with the shapes (no elements) on top.

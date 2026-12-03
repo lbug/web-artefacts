@@ -16,36 +16,22 @@ import { checkResources } from "./resources.ts";
 
 export type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
 
-export const SERVER_INSTRUCTIONS = `web-artefacts publishes self-contained HTML pages to a local viewer, where the user looks at them in the browser and can leave comments.
+export const SERVER_INSTRUCTIONS = `web-artefacts publishes self-contained HTML pages to a local viewer, where the user looks at them in the browser and leaves comments.
 
-HTML: inline CSS/JS. External scripts, styles and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com or esm.sh; fonts from Google Fonts; your own images as data: URLs or inline SVG. fetch() to other hosts, form targets, cookies and localStorage are blocked. Use library versions you know exist rather than guessing; publish_artifact checks CDN URLs and warns about missing files and blocked hosts. Links to other pages open in a new tab after the user confirms.
+HTML: inline CSS/JS. External scripts, styles and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com or esm.sh, fonts from Google Fonts, your own images as data: URLs or inline SVG; fetch(), form targets, cookies and localStorage are blocked. Use library versions you know exist. For a consistent look, start from page_kit (a base page plus recipes: cards, tabs, diagrams, charts, code, decision matrix, walkthrough …).
 
-Page kit: for a consistent look with fewer tokens, start explanation and design-discussion pages from page_kit: a base page plus recipes (comparison cards, tabs, diagrams, charts, annotated code, decision matrix, walkthrough …). A walkthrough posts the current step as an answer, so the user's comment says which step it is about.
-
-Saving tokens: write the page to a local file, revise it with small edits and publish it with path. A new version then costs only your edit, not the whole page. Pass html only for one-off pages. Call read_artifact only when you have no local file (e.g. in another session), and pass save_to with an absolute path: the source then goes to that file instead of into your context, and you continue with path.
+Saving tokens: write the page to a local file, revise it with small edits and publish it with path; pass html only for one-off pages. Without a local file (e.g. in another session) call read_artifact with save_to and continue with path.
 
 Two ways to use it – pick one based on the request:
-A) Show (default): the user wants something explained, visualized or summarized. → publish_artifact, give the URL, done. Do not wait for comments; follow-up questions come through the chat.
-B) Feedback loop: you present alternatives or a draft for a decision, or the user explicitly wants to iterate in the viewer. → publish_artifact, give the URL, say that you are waiting for comments in the viewer (replying in the chat works too), then wait_for_comments. Apply the comments, republish with the same id, call resolve_comments with a short note, wait again – until the user is satisfied or continues in the chat.
+A) Show (default): the user wants something explained, visualized or summarized → publish_artifact, give the URL, done. Follow-up questions come through the chat. A page that changes while you work (progress, results coming in): publish it once, then send updates with push_data.
+B) Feedback loop: you present a draft or alternatives for a decision, or the user wants to iterate in the viewer → publish_artifact, give the URL, say that you are waiting for comments in the viewer (the chat works too), then wait_for_comments. Apply the comments, republish with the same id, resolve_comments with a short note, wait again – until the user is satisfied. For decisions or values (pick a draft, rank, rate, approve items) use ask_user rather than a hand-made form.
 If the user explicitly says otherwise ("just show it", "wait for my feedback"), follow that.
-
-Comments can carry an anchor { selector, text }: the element the user pointed at in the version the comment was written on.
-
-While the viewer shows a page, it reports JavaScript errors, failed loads and requests blocked by the CSP. They end wait_for_comments, show up in notes and in read_artifact. Fix them in a new version; the user may not notice them.
-
-When the service has Chrome, publish_artifact returns a screenshot of the page: look at it and fix visual problems (overlapping or cut-off content, broken layout, unreadable contrast) in a new version before you hand the page to the user. Comments can carry a drawing, boxes and arrows the user drew over the page; you then also get the page with the drawing on it.
-
-Asking for decisions or values (pick one of several drafts, rank options, set a number, approve or reject items): use ask_user, then wait_for_comments; comments carry the answers as JSON keyed by question id. Custom pages can send answers too: parent.postMessage({ type: "web-artefacts:answer", key: "draft", value: "b", label: "Draft B" }, "*") – value is any JSON value, a new answer with the same key replaces the earlier one, and answers go out with the user's next comment.
-
-Live data: for pages that change while you work (progress of a running job, test results coming in, a graph filling up), publish the page once, then send updates with push_data instead of republishing. Open viewers update at once; the latest value per key is stored, so a reload shows it too. The page reads it with:
-  <ul id="log"></ul>
-  <script>webArtefacts.onData("log", (items) => { log.replaceChildren(...items.map((t) => Object.assign(document.createElement("li"), { textContent: t }))); });</script>
-and you call push_data({ id, key: "log", data: "step 3 done", mode: "append" }). Opened on its own in a tab, a page gets no live data.
 
 Rules:
 - After EVERY publish – including new versions – state the URL and the version number in your reply.
 - Always publish revisions with the same id: the URL stays the same and open viewers reload live.
-- When the user refers to an artifact (URL, title or a reference copied from the viewer): the id is the last path segment of the URL (…/a/<id>); otherwise find it with search_artifacts (words from its title or content). Then read_comments first.
+- When the user refers to an artifact: the id is the last path segment of its URL (…/a/<id>); otherwise find it with search_artifacts. Then read_comments first.
+- Fix what the tools report – browser errors, visual problems in screenshots – in a new version; the user may not notice them.
 - Tool results may end with a note about open comments. Address it before you continue working on that artifact.
 - Talk to the user in their language; the viewer is language-neutral.`;
 
@@ -353,7 +339,7 @@ export function createMcpServer(opts: {
     for (const width of SCREENSHOT_WIDTHS[requested ?? fallback]) {
       const shot = await fetchScreenshot(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/versions/${version}/screenshot?width=${width}${full ? "&full=true" : ""}`);
       if ("image" in shot) {
-        content.push({ type: "text", text: `Screenshot of v${version}, ${width} px wide${full ? ", whole page" : ""}:` }, shot.image);
+        content.push({ type: "text", text: `Screenshot of v${version}, ${width} px wide${full ? ", whole page" : ""} – check the layout (overlaps, cut-off content, contrast) and fix problems before handing the page over:` }, shot.image);
         continue;
       }
       if (requested || !shot.unavailable) content.push({ type: "text", text: shot.error });
@@ -397,7 +383,7 @@ export function createMcpServer(opts: {
     {
       title: "Ask the user",
       description:
-        "Publishes a page of questions; the user answers in the viewer and wait_for_comments returns the answers as JSON keyed by question id. Types: choice (options as cards, e.g. drafts with html previews; answer: value, or list with multiple), rank (answer: values, best first), scale (number), text, review (answer: { item id: { decision, comment } }). With id, a new version of that artifact.",
+        "Publishes a page of questions; the user answers in the viewer and wait_for_comments returns the answers as JSON keyed by question id. Types: choice (options as cards, e.g. drafts with html previews; answer: value, or list with multiple), rank (answer: values, best first), scale (number), text, review (answer: { item id: { decision, comment } }). With id, a new version of that artifact. Your own pages can send answers too: parent.postMessage({ type: \"web-artefacts:answer\", key, value, label }, \"*\"); they go out with the user's next comment.",
       inputSchema: z.object({
         title: z.string().min(1).describe("Heading of the page and title of the artifact, 2–5 words"),
         questions: z.array(QuestionInput).min(1).max(30),
