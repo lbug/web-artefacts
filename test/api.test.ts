@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus, createRawApp, createViewerApp } from "../src/app.ts";
-import { parseOrigins, type Config } from "../src/config.ts";
+import { isLoopback, parseOrigins, type Config } from "../src/config.ts";
 import { fileBlobs, openSql } from "../src/storage-node.ts";
 import { Store } from "../src/store.ts";
 
@@ -488,4 +488,9 @@ test("frame ancestor origins are validated", () => {
     "https://[::1]:9",
   ]);
   assert.deepEqual(parseOrigins(undefined), []);
+});
+
+test("loopback hosts are recognised", () => {
+  for (const host of ["127.0.0.1", "127.1.2.3", "localhost", "::1", "[::1]"]) assert.equal(isLoopback(host), true, host);
+  for (const host of ["0.0.0.0", "192.168.1.5", "::", "example.com"]) assert.equal(isLoopback(host), false, host);
 });

@@ -2,7 +2,7 @@
 
 import { serve } from "@hono/node-server";
 import { createRawApp, createViewerApp, Bus } from "./app.ts";
-import { rawOrigin, viewerOrigin, type Config } from "./config.ts";
+import { isLoopback, rawOrigin, viewerOrigin, type Config } from "./config.ts";
 import { fileBlobs, openSql } from "./storage-node.ts";
 import { Store } from "./store.ts";
 
@@ -30,4 +30,7 @@ export async function startServer(cfg: Config): Promise<void> {
   Raw:    ${rawOrigin(cfg)}
   MCP:    ${viewerOrigin(cfg)}/mcp
   Data:   ${cfg.dataDir}`);
+  if (!isLoopback(cfg.host)) {
+    console.warn(`Warning: ARTIFACTS_HOST=${cfg.host} is not a loopback address. The API and /mcp have no authentication: anyone who can reach this host can read and publish artifacts and make the service read local .html files.`);
+  }
 }
