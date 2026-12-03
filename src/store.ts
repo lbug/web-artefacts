@@ -57,6 +57,23 @@ export interface Anchor {
   text: string;
 }
 
+/** A shape the user drew over the preview, normalized to the frame's viewport (0–1). */
+export type Shape =
+  | { type: "rect"; x: number; y: number; w: number; h: number }
+  | { type: "arrow"; x1: number; y1: number; x2: number; y2: number };
+
+/**
+ * What the user drew over the preview for a comment: the frame's viewport
+ * size and scroll position in CSS pixels, and the shapes, each with the
+ * element under its center (a rectangle) or its tip (an arrow) if known.
+ */
+export interface Annotation {
+  width: number;
+  height: number;
+  scroll: { x: number; y: number };
+  shapes: Array<Shape & { element?: Anchor }>;
+}
+
 export interface CommentRow {
   id: number;
   version: number;
@@ -68,6 +85,7 @@ export interface CommentRow {
   anchor: Anchor | null;
   /** Ids of the comments an agent's note answers; null for other comments. */
   reply_to: number[] | null;
+  annotation: Annotation | null;
 }
 
 export interface ErrorRow {
@@ -118,11 +136,13 @@ export function htmlText(html: string): string {
     .slice(0, MAX_INDEXED_CHARS);
 }
 
-const COMMENT_COLUMNS = "id, version, author, source, body, created_at, resolved_at, anchor, reply_to";
-const parseComment = (row: Omit<CommentRow, "anchor" | "reply_to"> & { anchor: string | null; reply_to: string | null }): CommentRow => ({
+const COMMENT_COLUMNS = "id, version, author, source, body, created_at, resolved_at, anchor, reply_to, annotation";
+type CommentJson = "anchor" | "reply_to" | "annotation";
+const parseComment = (row: Omit<CommentRow, CommentJson> & Record<CommentJson, string | null>): CommentRow => ({
   ...row,
   anchor: row.anchor ? JSON.parse(row.anchor) : null,
   reply_to: row.reply_to ? JSON.parse(row.reply_to) : null,
+  annotation: row.annotation ? JSON.parse(row.annotation) : null,
 });
 
 export class NotFound extends Error {}
@@ -347,6 +367,16 @@ export class Store {
     return { version: v, html };
   }
 
+  /** One comment of this artifact. */
+  async comment(id: string, commentId: number): Promise<CommentRow> {
+    const row = await this.sql.first<Parameters<typeof parseComment>[0]>(
+      `SELECT ${COMMENT_COLUMNS} FROM comments WHERE artifact_id = ? AND id = ?`,
+      id, commentId,
+    );
+    if (!row) throw new NotFound(`Comment ${commentId} of ${id} not found`);
+    return parseComment(row);
+  }
+
   async comments(id: string, includeResolved = true): Promise<CommentRow[]> {
     const rows = await this.sql.all<Parameters<typeof parseComment>[0]>(
       `SELECT ${COMMENT_COLUMNS} FROM comments
@@ -366,15 +396,17 @@ export class Store {
       resolved?: boolean;
       anchor?: Anchor | null;
       replyTo?: number[] | null;
+      annotation?: Annotation | null;
     },
   ): Promise<CommentRow> {
     await this.get(id);
     const now = new Date().toISOString();
     const row = await this.sql.first<Parameters<typeof parseComment>[0]>(
-      `INSERT INTO comments (artifact_id, version, author, source, body, created_at, resolved_at, anchor, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO comments (artifact_id, version, author, source, body, created_at, resolved_at, anchor, reply_to, annotation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING ${COMMENT_COLUMNS}`,
       id, input.version, input.author, input.source, input.body, now, input.resolved ? now : null,
       input.anchor ? JSON.stringify(input.anchor) : null, input.replyTo?.length ? JSON.stringify(input.replyTo) : null,
+      input.annotation ? JSON.stringify(input.annotation) : null,
     );
     return parseComment(row!);
   }
