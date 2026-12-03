@@ -91,6 +91,17 @@ export interface SearchHit {
 /** Distinct error messages kept per version, so a broken page cannot flood the database. */
 export const MAX_ERRORS_PER_VERSION = 20;
 
+/** Largest live data value (as JSON) an agent can push, and the most a list built by appending keeps. */
+export const MAX_DATA_BYTES = 1024 * 1024;
+
+/** Items a list built by appending keeps; the oldest are dropped. */
+export const MAX_DATA_ITEMS = 1000;
+
+/** Keys of live data channels: short names like "progress" or "log". */
+export const isValidDataKey = (key: string) => /^[\w.-]{1,64}$/.test(key);
+
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+
 /** The search index keeps this much visible text per artifact. */
 const MAX_INDEXED_CHARS = 100_000;
 
@@ -322,6 +333,7 @@ export class Store {
     await this.sql.batch([
       [`DELETE FROM comments WHERE artifact_id IN ${archived}`, id],
       [`DELETE FROM errors WHERE artifact_id IN ${archived}`, id],
+      [`DELETE FROM data WHERE artifact_id IN ${archived}`, id],
       [`DELETE FROM versions WHERE artifact_id IN ${archived}`, id],
       [`DELETE FROM search_index WHERE id IN ${archived}`, id],
       [`DELETE FROM artifacts WHERE id IN ${archived}`, id],
@@ -404,6 +416,47 @@ export class Store {
       "SELECT id, version, message, count, first_seen, last_seen FROM errors WHERE artifact_id = ? AND version = ? ORDER BY id",
       id, version,
     );
+  }
+
+  /** The latest live data of an artifact, by key. */
+  async data(id: string): Promise<Record<string, unknown>> {
+    await this.get(id);
+    const rows = await this.sql.all<{ key: string; value: string }>("SELECT key, value FROM data WHERE artifact_id = ? ORDER BY key", id);
+    return Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)]));
+  }
+
+  /**
+   * Stores live data under a key of the artifact and returns the stored value.
+   * "replace" overwrites it; "append" adds `value` to the list under the key
+   * (a value that is not a list starts a new one), dropping the oldest items
+   * beyond MAX_DATA_ITEMS or MAX_DATA_BYTES.
+   */
+  async setData(id: string, key: string, value: unknown, mode: "replace" | "append"): Promise<unknown> {
+    await this.get(id);
+    const now = new Date().toISOString();
+    if (mode === "replace") {
+      const json = JSON.stringify(value);
+      await this.sql.run(
+        `INSERT INTO data (artifact_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (artifact_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        id, key, json, now,
+      );
+      return JSON.parse(json);
+    }
+    // Read, extend, write back - only if nobody changed the value meanwhile, else start over.
+    for (;;) {
+      const old = await this.sql.first<{ value: string }>("SELECT value FROM data WHERE artifact_id = ? AND key = ?", id, key);
+      const prev = old ? JSON.parse(old.value) : [];
+      const items = [...(Array.isArray(prev) ? prev : []), value].slice(-MAX_DATA_ITEMS).map((item) => JSON.stringify(item) ?? "null");
+      // "[" + items joined by "," + "]"
+      let bytes = items.reduce((n, item) => n + utf8Bytes(item) + 1, 1);
+      while (items.length > 1 && bytes > MAX_DATA_BYTES) bytes -= utf8Bytes(items.shift()!) + 1;
+      const json = `[${items.join(",")}]`;
+      const written = old
+        ? await this.sql.first("UPDATE data SET value = ?, updated_at = ? WHERE artifact_id = ? AND key = ? AND value = ? RETURNING key", json, now, id, key, old.value)
+        : await this.sql.first("INSERT INTO data (artifact_id, key, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING key", id, key, json, now);
+      if (written) return JSON.parse(json);
+    }
   }
 
   /** Resolves or reopens comments of this artifact; returns the ids it found. */

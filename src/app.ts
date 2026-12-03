@@ -12,7 +12,7 @@ import { VERSION } from "./version.ts";
 import { CDN_ORIGINS as CDNS, FONT_FILE_ORIGIN, FONT_STYLE_ORIGIN } from "./allowed-origins.ts";
 import { MAX_HTML_BYTES, rawOrigin, viewerOrigin, type Config } from "./config.ts";
 import { Presence } from "./presence.ts";
-import { isValidId, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
+import { isValidDataKey, isValidId, MAX_DATA_BYTES, MIN_TERM_LENGTH, NotArchived, NotFound, searchTerms, type Anchor, type Store } from "./store.ts";
 
 const MAX_WAIT_SECONDS = 600;
 const MAX_SETTLE_SECONDS = 30;
@@ -74,7 +74,8 @@ export type ChangeEvent =
   | { type: "comment"; commentId: number }
   | { type: "resolved" }
   | { type: "listening"; listening: boolean }
-  | { type: "errors"; version: number };
+  | { type: "errors"; version: number }
+  | { type: "data"; key: string; value: unknown };
 type Listener = (e: ChangeEvent) => void;
 type AnyListener = (id: string, e: ChangeEvent) => void;
 
@@ -132,6 +133,12 @@ function paramVersion(c: Context): number {
   const v = Number(c.req.param("version"));
   if (!Number.isInteger(v) || v < 1) throw new HTTPException(404, { message: "Invalid version" });
   return v;
+}
+
+function paramKey(c: Context): string {
+  const key = c.req.param("key") ?? "";
+  if (!isValidDataKey(key)) throw new HTTPException(400, { message: "Invalid data key: use 1-64 letters, digits, '_', '-' or '.'" });
+  return key;
 }
 
 async function jsonBody(c: Context): Promise<Record<string, unknown>> {
@@ -443,6 +450,33 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
     return c.json({ version, errors: await store.errors(id, version) });
   });
 
+  // Live data an agent pushes to a page (push_data). The latest value per
+  // key belongs to the artifact, not a version; open viewers get each update
+  // over SSE and pass it on to the page (see public/frame.js).
+  app.get("/api/artifacts/:id/data", async (c) => c.json(await store.data(paramId(c))));
+
+  app.get("/api/artifacts/:id/data/:key", async (c) => {
+    const id = paramId(c);
+    const key = paramKey(c);
+    const data = await store.data(id);
+    if (!Object.hasOwn(data, key)) throw new HTTPException(404, { message: `No data under key "${key}"` });
+    return c.json(data[key]);
+  });
+
+  // Body: { data, mode? }. mode "replace" (default) or "append" (adds data to a list).
+  app.put("/api/artifacts/:id/data/:key", async (c) => {
+    const id = paramId(c);
+    const key = paramKey(c);
+    const body = await jsonBody(c);
+    if (!("data" in body)) throw new HTTPException(400, { message: "Field 'data' is missing" });
+    const mode = body.mode ?? "replace";
+    if (mode !== "replace" && mode !== "append") throw new HTTPException(400, { message: "Field 'mode' must be \"replace\" or \"append\"" });
+    if (new TextEncoder().encode(JSON.stringify(body.data)).byteLength > MAX_DATA_BYTES) throw new HTTPException(413, { message: "Data is larger than 1 MB" });
+    const value = await store.setData(id, key, body.data, mode);
+    bus.emit(id, { type: "data", key, value });
+    return c.json({ key, mode, ...(mode === "append" ? { items: (value as unknown[]).length } : {}) });
+  });
+
   // Open viewers report which version they show, whether their tab is
   // visible and how many unsent drafts they hold (see src/presence.ts), so a
   // waiting agent knows whether anyone is looking. `gone` ends a viewer's
@@ -512,6 +546,7 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus, presence = 
       const queue: { id: string; e: ChangeEvent }[] = [];
       let wake: (() => void) | null = null;
       const off = bus.onAny((id, e) => {
+        if (e.type === "data") return; // live page data is for the artifact's own viewers only
         queue.push({ id, e });
         wake?.();
       });
@@ -586,8 +621,12 @@ export function createRawApp(cfg: Config, store: Store) {
 
   const csp = rawPageCsp(cfg);
 
+  // The frame script takes live data only from the viewer, so it gets the viewer's origins.
+  const viewerOrigins = JSON.stringify([...new Set([viewerOrigin(cfg), `http://localhost:${cfg.viewerPort}`, `http://127.0.0.1:${cfg.viewerPort}`])]);
+
   app.get(FRAME_SCRIPT_PATH, async (c) => {
-    const body = await readFile(new URL("../public/frame.js", import.meta.url), "utf8");
+    const script = await readFile(new URL("../public/frame.js", import.meta.url), "utf8");
+    const body = script.replace("/*VIEWER_ORIGINS*/[]", viewerOrigins);
     return c.body(body, 200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" });
   });
 
