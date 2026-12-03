@@ -4,6 +4,8 @@ Notable changes per release. `npm version` turns "Unreleased" into the new versi
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-03
+
 ### Added
 - Cockpit integration: versions remember the `COCKPIT_SESSION` they were published from (`latest_session`, `GET /api/artifacts?session=`).
 - `GET /api/events`: server-sent events for all artifacts, each with the artifact's current state.
