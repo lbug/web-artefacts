@@ -66,6 +66,51 @@ export const QuestionSchema = z.discriminatedUnion("type", [
 
 export type Question = z.infer<typeof QuestionSchema>;
 
+/**
+ * What ask_user declares to the agent: one flat object, so each field is
+ * described once instead of once per type (every session pays for the
+ * schema). The tool checks each question against QuestionSchema.
+ */
+export const QuestionInput = z.object({
+  type: z.enum(["choice", "rank", "scale", "text", "review"]),
+  id: z.string().describe("Answer key (letters, digits, _ -), unique"),
+  label: z.string(),
+  description: z.string().optional(),
+  required: z.boolean().optional(),
+  options: z
+    .array(z.object({ label: z.string(), value: z.string().optional(), description: z.string().optional(), html: z.string().optional() }))
+    .optional()
+    .describe("choice, rank. html: preview of a draft (inline CSS, no scripts)"),
+  multiple: z.boolean().optional().describe("choice"),
+  min: z.number().optional().describe("scale; also max, step, min_label, max_label"),
+  max: z.number().optional(),
+  step: z.number().optional(),
+  min_label: z.string().optional(),
+  max_label: z.string().optional(),
+  multiline: z.boolean().optional().describe("text; also placeholder"),
+  placeholder: z.string().optional(),
+  items: z
+    .array(z.object({ id: z.string(), label: z.string(), description: z.string().optional(), html: z.string().optional() }))
+    .optional()
+    .describe("review: each gets approve/reject and a comment"),
+  default: z.unknown().optional().describe("Initial answer"),
+});
+
+/** Checks the agent's questions against their types: the questions, or the first problem as text. */
+export function parseQuestions(input: unknown[]): Question[] | string {
+  const questions: Question[] = [];
+  for (const [i, raw] of input.entries()) {
+    const parsed = QuestionSchema.safeParse(raw);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const id = (raw as { id?: unknown })?.id;
+      return `Question ${i + 1}${typeof id === "string" ? ` ("${id}")` : ""}: ${issue.path.join(".") || "type"} – ${issue.message}`;
+    }
+    questions.push(parsed.data);
+  }
+  return checkQuestions(questions) ?? questions;
+}
+
 const optionValue = (o: { label: string; value?: string }) => o.value ?? o.label;
 
 /** What is wrong with the questions beyond their schema, or null. */

@@ -210,9 +210,8 @@ test("MCP results carry screenshots and drawings as image content", async (t) =>
   const none = await client.callTool({ name: "publish_artifact", arguments: { id, html: "<h1>Third</h1>", screenshot: "none" } });
   assert.equal(images(none).length, 0);
 
-  // read_artifact: a desktop screenshot by default too, none when asked for none.
-  assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id } })).length, 1);
-  assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id, screenshot: "none" } })).length, 0);
+  // read_artifact: only when asked, since agents mostly read it for the source.
+  assert.equal(images(await client.callTool({ name: "read_artifact", arguments: { id } })).length, 0);
   const mobile = await client.callTool({ name: "read_artifact", arguments: { id, version: 2, screenshot: "mobile" } });
   assert.equal(images(mobile).length, 1);
   assert.equal(contentOf(mobile).at(-2)!.text, "Screenshot of v2, 390 px wide:");

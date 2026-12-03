@@ -10,7 +10,7 @@ import { z } from "zod";
 import { MAX_HTML_BYTES } from "../src/config.ts";
 import { parseId, type Annotation } from "../src/store.ts";
 import { VERSION } from "../src/version.ts";
-import { askPage, checkQuestions, QuestionSchema } from "./ask.ts";
+import { askPage, parseQuestions, QuestionInput } from "./ask.ts";
 import { pageKit } from "./kit.ts";
 import { checkResources } from "./resources.ts";
 
@@ -397,19 +397,19 @@ export function createMcpServer(opts: {
     {
       title: "Ask the user",
       description:
-        "Publishes a page of structured questions and returns its URL; the user answers in the viewer and you receive the answers as JSON keyed by question id through wait_for_comments. Use it when you need a decision or values: pick one of several drafts (choice, with an HTML preview per option shown side by side), order options (rank), set a number (scale), short or long text (text), approve or reject each of several items (review). With id, publishes a new version of an existing artifact.",
+        "Publishes a page of questions; the user answers in the viewer and wait_for_comments returns the answers as JSON keyed by question id. Types: choice (options as cards, e.g. drafts with html previews; answer: value, or list with multiple), rank (answer: values, best first), scale (number), text, review (answer: { item id: { decision, comment } }). With id, a new version of that artifact.",
       inputSchema: z.object({
         title: z.string().min(1).describe("Heading of the page and title of the artifact, 2–5 words"),
-        questions: z.array(QuestionSchema).min(1).max(30),
+        questions: z.array(QuestionInput).min(1).max(30),
         intro_html: z.string().optional().describe("HTML above the questions: context the user needs to answer"),
         id: z.string().optional().describe("Id of an existing artifact (or its URL) to publish the questions as its new version"),
       }),
       annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
     tool(async ({ title, questions, intro_html, id }, ctx) => {
-      const problem = checkQuestions(questions);
-      if (problem) return fail(problem);
-      return publish(askPage({ title, questions, intro_html }), title, id, ctx, (res) =>
+      const parsed = parseQuestions(questions);
+      if (typeof parsed === "string") return fail(parsed);
+      return publish(askPage({ title, questions: parsed, intro_html }), title, id, ctx, (res) =>
         `Give the user this URL in your reply, then call wait_for_comments with id "${res.id}". The answers arrive as "answers" (JSON keyed by question id) on the user's comment, with any text they wrote.`);
     }),
   );
@@ -514,7 +514,7 @@ export function createMcpServer(opts: {
     "read_artifact",
     {
       title: "Read artifact",
-      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result. When the service has Chrome, the result includes a desktop screenshot of the rendered page, like publish_artifact; images cost context, screenshot \"none\" skips them.",
+      description: "Returns the HTML source of a version (default: latest) plus metadata and the browser errors the viewer reported for it. The full source can be large: prefer your local file if you have one, else pass save_to to get the source as a file instead of in the result. With screenshot (needs Chrome on the service) it adds images of the rendered page; images cost context, so the default is \"none\".",
       inputSchema: z.object({
         id: idParam,
         version: z.number().int().positive().optional(),
@@ -529,7 +529,7 @@ export function createMcpServer(opts: {
       const meta = await api<ArtifactSummary>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}`);
       const v = version ?? meta.latest_version;
       const withScreenshots = async (result: ToolResult) => {
-        result.content.push(...(await screenshotContent(id, v, screenshot, "desktop", full_page)));
+        result.content.push(...(await screenshotContent(id, v, screenshot, "none", full_page)));
         return result;
       };
       let html = await api<string>(fetchApi, `/api/artifacts/${encodeURIComponent(id)}/versions/${v}`);

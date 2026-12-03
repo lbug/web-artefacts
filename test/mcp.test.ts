@@ -44,6 +44,10 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   const listed = (await client.listTools()).tools;
   assert.deepEqual(listed.map((t) => t.name).sort(), ["ask_user", "list_artifacts", "page_kit", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
   for (const t of listed) assert.equal(t.annotations?.openWorldHint, false, t.name);
+  // Every session pays for the instructions and tool schemas (about 4 characters a token):
+  // a budget, so new features do not make them grow unnoticed.
+  const fixed = (client.getInstructions() ?? "").length + JSON.stringify(listed).length;
+  assert.ok(fixed < 18_000, `instructions and tool schemas are ${fixed} characters`);
   assert.equal(listed.find((t) => t.name === "read_comments")!.annotations?.readOnlyHint, true);
   // No outputSchema: some clients would then show the model only structuredContent, without the screenshots.
   for (const name of ["publish_artifact", "ask_user"]) assert.equal(listed.find((t) => t.name === name)!.outputSchema, undefined, name);
@@ -415,6 +419,17 @@ test("ask_user publishes a question page; wait_for_comments and read_comments re
   assert.match(twice.content[0].text, /"prio" is used twice/);
   const badType = (await client.callTool({ name: "ask_user", arguments: { title: "Bad", questions: [{ type: "dropdown", id: "x", label: "X" }] } })) as TextResult;
   assert.equal(badType.isError, true);
+  // The declared schema is flat; each question is still checked against its type.
+  const noOptions = (await client.callTool({ name: "ask_user", arguments: { title: "Bad", questions: [{ type: "choice", id: "x", label: "X" }] } })) as TextResult;
+  assert.equal(noOptions.isError, true);
+  assert.match(noOptions.content[0].text, /Question 1 \("x"\): options/);
+  const noRange = (await client.callTool({ name: "ask_user", arguments: { title: "Bad", questions: [{ type: "text", id: "a", label: "A" }, { type: "scale", id: "s", label: "S", max: 5 }] } })) as TextResult;
+  assert.match(noRange.content[0].text, /Question 2 \("s"\): min/);
+  const badId = (await client.callTool({ name: "ask_user", arguments: { title: "Bad", questions: [{ type: "text", id: 'a"b', label: "A" }] } })) as TextResult;
+  assert.equal(badId.isError, true);
+  // Every session pays for the schema: keep it small.
+  const askTool = (await client.listTools()).tools.find((x) => x.name === "ask_user")!;
+  assert.ok(JSON.stringify(askTool).length < 3000, `ask_user schema is ${JSON.stringify(askTool).length} characters`);
   await client.close();
 });
 
