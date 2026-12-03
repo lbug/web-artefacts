@@ -8,11 +8,15 @@ export interface Sql {
   all<T>(sql: string, ...params: SqlValue[]): Promise<T[]>;
   first<T>(sql: string, ...params: SqlValue[]): Promise<T | null>;
   run(sql: string, ...params: SqlValue[]): Promise<void>;
+  /** Runs the statements in one transaction: all of them or none. */
+  batch(statements: [sql: string, ...params: SqlValue[]][]): Promise<void>;
 }
 
 export interface Blobs {
   put(key: string, body: string): Promise<void>;
   get(key: string): Promise<string | null>;
+  /** Deletes the blobs; missing ones are ignored. */
+  delete(keys: string[]): Promise<void>;
 }
 
 export interface ArtifactRow {
@@ -32,6 +36,10 @@ export interface ArtifactRow {
   last_comment_at: string | null;
   /** Distinct browser errors the viewer reported for the latest version. */
   latest_errors: number;
+  /** When the user archived it; null for active artifacts. */
+  archived_at: string | null;
+  /** Bytes of HTML stored for all its versions. */
+  total_size: number;
 }
 
 export interface VersionRow {
@@ -118,6 +126,7 @@ const parseComment = (row: Omit<CommentRow, "anchor" | "reply_to"> & { anchor: s
 });
 
 export class NotFound extends Error {}
+export class NotArchived extends Error {}
 
 const ID_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"; // no 0/1/i/l/o
 
@@ -145,7 +154,7 @@ async function sha256Hex(text: string): Promise<string> {
 const blobKey = (id: string, version: number) => `artifacts/${id}/${version}.html`;
 
 const ARTIFACT_SELECT = `
-  SELECT a.id, a.title, a.project, a.created_at, a.updated_at,
+  SELECT a.id, a.title, a.project, a.created_at, a.updated_at, a.archived_at,
          (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id) AS latest_version,
          (SELECT COUNT(*) FROM versions v WHERE v.artifact_id = a.id) AS version_count,
          (SELECT agent FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_agent,
@@ -153,7 +162,8 @@ const ARTIFACT_SELECT = `
          (SELECT COUNT(*) FROM comments c WHERE c.artifact_id = a.id AND c.resolved_at IS NULL) AS open_comments,
          (SELECT MAX(created_at) FROM comments c WHERE c.artifact_id = a.id AND c.source = 'user') AS last_comment_at,
          (SELECT COUNT(*) FROM errors e WHERE e.artifact_id = a.id
-            AND e.version = (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id)) AS latest_errors
+            AND e.version = (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id)) AS latest_errors,
+         (SELECT COALESCE(SUM(size), 0) FROM versions v WHERE v.artifact_id = a.id) AS total_size
   FROM artifacts a`;
 
 export class Store {
@@ -199,8 +209,9 @@ export class Store {
     // A single UPDATE ... RETURNING is atomic in SQLite and D1, so two agents
     // publishing at once can never receive the same version number. The first
     // known project sticks, so artifacts from before projects get one later.
+    // A new version brings an archived artifact back.
     const reserved = await this.sql.first<{ version: number; title: string }>(
-      `UPDATE artifacts SET version_counter = version_counter + 1, updated_at = ?, title = COALESCE(?, title), project = COALESCE(project, ?)
+      `UPDATE artifacts SET version_counter = version_counter + 1, updated_at = ?, title = COALESCE(?, title), project = COALESCE(project, ?), archived_at = NULL
        WHERE id = ? RETURNING version_counter AS version, title`,
       now, title || null, input.project ?? null, id,
     );
@@ -240,7 +251,8 @@ export class Store {
   }
 
   /** Full-text search over titles and page text, best matches (BM25, title weighted higher) first. */
-  search(query: string, opts: { project?: string; limit?: number } = {}): Promise<SearchHit[]> {
+  /** Archived artifacts only with `archived`, otherwise active ones only. */
+  search(query: string, opts: { project?: string; limit?: number; archived?: boolean } = {}): Promise<SearchHit[]> {
     const terms = searchTerms(query);
     if (terms.length === 0) return Promise.resolve([]);
     // Quoted, every term is a plain substring: FTS5 query syntax in the input cannot break the query.
@@ -249,7 +261,8 @@ export class Store {
     return this.sql.all<SearchHit>(
       `SELECT a.id, a.title, a.project, a.updated_at, snippet(search_index, -1, '«', '»', '…', 64) AS snippet
        FROM search_index JOIN artifacts a ON a.id = search_index.id
-       WHERE search_index MATCH ? ${opts.project === undefined ? "" : "AND a.project = ?"}
+       WHERE search_index MATCH ? AND a.archived_at IS ${opts.archived ? "NOT NULL" : "NULL"}
+       ${opts.project === undefined ? "" : "AND a.project = ?"}
        ORDER BY bm25(search_index, 0, 10, 1) LIMIT ?`,
       ...params, opts.limit ?? 20,
     );
@@ -257,10 +270,11 @@ export class Store {
 
   /** Most recently updated first; all of them unless `limit` is given. */
   /** `session`: only artifacts with at least one version from that cockpit session. */
-  list(opts: { limit?: number; project?: string; session?: string } = {}): Promise<ArtifactRow[]> {
+  /** Archived artifacts only with `archived`, otherwise active ones only. */
+  list(opts: { limit?: number; project?: string; session?: string; archived?: boolean } = {}): Promise<ArtifactRow[]> {
     // Skip artifacts whose first version never finished writing.
     const params: SqlValue[] = [];
-    let filter = "";
+    let filter = ` AND a.archived_at IS ${opts.archived ? "NOT NULL" : "NULL"}`;
     if (opts.project !== undefined) {
       filter += " AND a.project = ?";
       params.push(opts.project);
@@ -280,6 +294,41 @@ export class Store {
     const row = await this.sql.first<ArtifactRow>(`${ARTIFACT_SELECT} WHERE a.id = ?`, id);
     if (!row || row.latest_version == null) throw new NotFound(`Artifact ${id} not found`);
     return row;
+  }
+
+  /** Archives or unarchives an artifact. Archiving again keeps the original time, which prune goes by. */
+  async setArchived(id: string, archived: boolean): Promise<ArtifactRow> {
+    await this.get(id);
+    await this.sql.run(
+      "UPDATE artifacts SET archived_at = CASE WHEN ? THEN COALESCE(archived_at, ?) END WHERE id = ?",
+      archived ? 1 : 0, new Date().toISOString(), id,
+    );
+    return this.get(id);
+  }
+
+  /**
+   * Deletes an archived artifact for good: its versions, comments, errors,
+   * search entry and HTML. Throws NotArchived for active ones, also when a
+   * new version unarchived it meanwhile.
+   */
+  async delete(id: string): Promise<{ versions: number; bytes: number }> {
+    const artifact = await this.get(id);
+    if (!artifact.archived_at) throw new NotArchived(`Artifact ${id} is not archived`);
+    const versions = await this.versions(id);
+    // Every statement checks that the artifact is still archived, so a
+    // version published in between keeps everything. No ON DELETE CASCADE:
+    // the rows that point at the artifact go first.
+    const archived = "(SELECT id FROM artifacts WHERE id = ? AND archived_at IS NOT NULL)";
+    await this.sql.batch([
+      [`DELETE FROM comments WHERE artifact_id IN ${archived}`, id],
+      [`DELETE FROM errors WHERE artifact_id IN ${archived}`, id],
+      [`DELETE FROM versions WHERE artifact_id IN ${archived}`, id],
+      [`DELETE FROM search_index WHERE id IN ${archived}`, id],
+      [`DELETE FROM artifacts WHERE id IN ${archived}`, id],
+    ]);
+    if (await this.sql.first("SELECT 1 AS x FROM artifacts WHERE id = ?", id)) throw new NotArchived(`Artifact ${id} got a new version and is no longer archived`);
+    await this.blobs.delete(versions.map((v) => blobKey(id, v.version)));
+    return { versions: versions.length, bytes: versions.reduce((n, v) => n + v.size, 0) };
   }
 
   versions(id: string): Promise<VersionRow[]> {

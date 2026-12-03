@@ -1,6 +1,6 @@
 // Node adapters for the Store: node:sqlite for metadata, plain files for HTML.
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -16,7 +16,7 @@ const loadSqlite = () => process.getBuiltinModule("node:sqlite") as typeof impor
 
 // Migrations run in order; PRAGMA user_version records how many have been
 // applied. Append new files here, never edit released ones.
-const MIGRATIONS = ["0001_init.sql", "0002_anchors_errors.sql", "0003_project.sql", "0004_search.sql", "0005_session.sql", "0006_reply_to.sql"];
+const MIGRATIONS = ["0001_init.sql", "0002_anchors_errors.sql", "0003_project.sql", "0004_search.sql", "0005_session.sql", "0006_reply_to.sql", "0007_archive.sql"];
 
 function migrate(db: DatabaseSyncType) {
   const applied = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
@@ -49,6 +49,17 @@ export function openSql(dataDir: string): Sql {
     async run(sql: string, ...params: SqlValue[]) {
       db.prepare(sql).run(...params);
     },
+    // Synchronous from BEGIN to COMMIT, so no other request's statement can land in between.
+    async batch(statements) {
+      db.exec("BEGIN");
+      try {
+        for (const [sql, ...params] of statements) db.prepare(sql).run(...params);
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
   };
 }
 
@@ -68,6 +79,15 @@ export function fileBlobs(dataDir: string): Blobs {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw e;
       }
+    },
+    async delete(keys) {
+      const dirs = new Set<string>();
+      for (const key of keys) {
+        await rm(join(dataDir, key), { force: true });
+        dirs.add(dirname(join(dataDir, key)));
+      }
+      // The artifact's directory, once it is empty.
+      for (const dir of dirs) await rmdir(dir).catch(() => {});
     },
   };
 }

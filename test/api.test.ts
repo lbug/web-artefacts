@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bus, createRawApp, createViewerApp } from "../src/app.ts";
@@ -149,6 +149,79 @@ test("republishing identical html keeps the latest version", async () => {
   // A new title is a real change.
   const renamed = await (await call(`/api/artifacts/${a.id}/versions`, { method: "POST", json: { html: "<p>same</p>", title: "T2" } })).json();
   assert.equal(renamed.version, 2);
+});
+
+test("archived artifacts leave the list and search, still open by id and come back with unarchive", async () => {
+  const { call } = setup();
+  const publish = async (title: string) => (await (await call("/api/artifacts", { method: "POST", json: { html: `<p>Zettel ${title}</p>`, title } })).json()).id;
+  const a = await publish("Alpha");
+  const b = await publish("Beta");
+  const archive = (id: string, archived: unknown) => call(`/api/artifacts/${id}/archive`, { method: "POST", json: { archived } });
+  const ids = async (path: string) => (await (await call(path)).json()).map((x: { id: string }) => x.id);
+
+  const res = await archive(a, true);
+  assert.equal(res.status, 200);
+  const archivedAt = (await res.json()).archived_at;
+  assert.ok(archivedAt);
+  assert.deepEqual(await ids("/api/artifacts"), [b]);
+  assert.deepEqual(await ids("/api/artifacts?archived=true"), [a]);
+  assert.deepEqual(await ids("/api/search?q=zettel"), [b]);
+  assert.deepEqual(await ids("/api/search?q=zettel&archived=true"), [a]);
+
+  const meta = await (await call(`/api/artifacts/${a}`)).json();
+  assert.equal(meta.archived_at, archivedAt);
+  assert.equal((await call(`/api/artifacts/${a}/latest`)).status, 200);
+
+  // Archiving again keeps the original time, which prune goes by.
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await (await archive(a, true)).json()).archived_at, archivedAt);
+
+  assert.equal((await (await archive(a, false)).json()).archived_at, null);
+  assert.deepEqual((await ids("/api/artifacts")).sort(), [a, b].sort());
+  assert.deepEqual(await ids("/api/artifacts?archived=true"), []);
+
+  assert.equal((await archive(a, "yes")).status, 400);
+  assert.equal((await archive("unbekannt123", true)).status, 404);
+});
+
+test("a new version unarchives the artifact, identical html does not", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "<p>eins</p>", title: "T" } })).json();
+  await call(`/api/artifacts/${a.id}/archive`, { method: "POST", json: { archived: true } });
+  await call(`/api/artifacts/${a.id}/versions`, { method: "POST", json: { html: "<p>eins</p>" } });
+  assert.ok((await (await call(`/api/artifacts/${a.id}`)).json()).archived_at);
+  await call(`/api/artifacts/${a.id}/versions`, { method: "POST", json: { html: "<p>zwei</p>" } });
+  assert.equal((await (await call(`/api/artifacts/${a.id}`)).json()).archived_at, null);
+  assert.equal((await (await call("/api/artifacts")).json()).length, 1);
+});
+
+test("deleting removes an archived artifact with all its rows and files, active ones are refused", async () => {
+  const { cfg, call } = setup();
+  const publish = async (title: string) => (await (await call("/api/artifacts", { method: "POST", json: { html: `<p>${title}</p>`, title } })).json()).id;
+  const gone = await publish("Weg");
+  const kept = await publish("Bleibt");
+  for (const id of [gone, kept]) {
+    await call(`/api/artifacts/${id}/versions`, { method: "POST", json: { html: `<p>${id} v2</p>` } });
+    await call(`/api/artifacts/${id}/comments`, { method: "POST", json: { body: "Hm" } });
+    await call(`/api/artifacts/${id}/versions/2/errors`, { method: "POST", json: { messages: ["boom"] } });
+  }
+
+  assert.equal((await call(`/api/artifacts/${gone}`, { method: "DELETE" })).status, 409);
+  await call(`/api/artifacts/${gone}/archive`, { method: "POST", json: { archived: true } });
+  const res = await call(`/api/artifacts/${gone}`, { method: "DELETE" });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { id: gone, versions: 2, bytes: "<p>Weg</p>".length + `<p>${gone} v2</p>`.length });
+
+  const sql = openSql(cfg.dataDir);
+  for (const [table, column] of [["artifacts", "id"], ["versions", "artifact_id"], ["comments", "artifact_id"], ["errors", "artifact_id"], ["search_index", "id"]]) {
+    const count = async (id: string) => (await sql.first<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, id))!.n;
+    assert.equal(await count(gone), 0, table);
+    assert.ok((await count(kept)) > 0, table);
+  }
+  assert.equal(existsSync(join(cfg.dataDir, "artifacts", gone)), false);
+  assert.equal(existsSync(join(cfg.dataDir, "artifacts", kept, "2.html")), true);
+  assert.equal((await call(`/api/artifacts/${gone}`)).status, 404);
+  assert.equal((await call(`/api/artifacts/${gone}`, { method: "DELETE" })).status, 404);
 });
 
 test("concurrent publishes get distinct version numbers", async () => {
@@ -430,7 +503,7 @@ test("migrations are versioned and idempotent", async () => {
   const { cfg } = setup();
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(cfg.dataDir, "artifacts.db"));
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 7);
   db.close();
   openSql(cfg.dataDir); // reopening must not fail or re-run migrations
 });
