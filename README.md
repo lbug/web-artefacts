@@ -33,7 +33,7 @@ Agents that prefer a URL can use `http://127.0.0.1:4400/mcp` once the service ru
 Just talk to your agent, e.g. "explain this as a diagram" or "show me three drafts for the landing page". Based on the request, the agent picks one of two modes:
 
 - **Show (default):** publish, give you the URL, done. Follow-up questions go through the chat.
-- **Feedback loop:** for alternatives, drafts that need a decision, or when you ask for it. The agent waits for your comments in the viewer, applies them, publishes the next version and resolves your comments with a short note.
+- **Feedback loop:** for alternatives, drafts that need a decision, or when you ask for it. The agent waits for your comments in the viewer, applies them, publishes the next version and resolves your comments with a short note. The comments panel keeps the agent's latest note visible ("v4 addressed 2 comments") even when resolved comments are hidden.
 
 What you say explicitly wins, e.g. "just show it" or "wait for my feedback". The agent talks to you in your language.
 

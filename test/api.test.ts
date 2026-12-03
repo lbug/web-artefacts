@@ -250,6 +250,18 @@ test("comments: add, filter, resolve, agent notes", async () => {
   assert.equal(listed.open_comments, 0);
 });
 
+test("an agent's note links the comments it answers", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T" } })).json();
+  const c1 = await (await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "eins" } })).json();
+  const c2 = await (await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "zwei" } })).json();
+  assert.equal(c1.reply_to, null);
+  const note = await (await call(`/api/artifacts/${a.id}/comments`, { method: "POST", json: { body: "Done", source: "agent", resolved: true, reply_to: [c1.id, c2.id, "x"] } })).json();
+  assert.deepEqual(note.reply_to, [c1.id, c2.id]);
+  const meta = await (await call(`/api/artifacts/${a.id}`)).json();
+  assert.deepEqual(meta.comments.map((c: { reply_to: number[] | null }) => c.reply_to), [null, null, [c1.id, c2.id]]);
+});
+
 test("resolving touches only comments of the artifact and reports unknown ids", async () => {
   const { call } = setup();
   const a = await (await call("/api/artifacts", { method: "POST", json: { html: "a", title: "A" } })).json();
@@ -418,7 +430,7 @@ test("migrations are versioned and idempotent", async () => {
   const { cfg } = setup();
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(cfg.dataDir, "artifacts.db"));
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
   db.close();
   openSql(cfg.dataDir); // reopening must not fail or re-run migrations
 });

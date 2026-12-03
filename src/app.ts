@@ -357,6 +357,8 @@ export function createViewerApp(cfg: Config, store: Store, bus: Bus) {
       source,
       resolved: body.resolved === true,
       anchor: optAnchor(body.anchor),
+      // The comments an agent's note answers (resolve_comments).
+      replyTo: Array.isArray(body.reply_to) ? body.reply_to.filter((x): x is number => Number.isInteger(x)) : null,
     });
     bus.emit(id, { type: "comment", commentId: comment.id });
     return c.json(comment, 201);

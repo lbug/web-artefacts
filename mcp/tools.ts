@@ -89,6 +89,7 @@ interface Comment {
   created_at: string;
   resolved_at: string | null;
   anchor: { selector: string; text: string } | null;
+  reply_to: number[] | null;
 }
 
 interface BrowserError {
@@ -468,9 +469,10 @@ export function createMcpServer(opts: {
       if (updated.length === 0) return fail(`Nothing resolved. ${unknownText}`);
       if (note) {
         // The agent's note is informational, so it is created already resolved.
+        // The viewer shows it with the comments it answers.
         await api(fetchApi, base, {
           method: "POST",
-          body: JSON.stringify({ body: note, author: agentName(ctx) ?? "Agent", source: "agent", resolved: true }),
+          body: JSON.stringify({ body: note, author: agentName(ctx) ?? "Agent", source: "agent", resolved: true, reply_to: updated }),
         });
       }
       return text(`Resolved ${updated.length} comment(s): ${updated.join(", ")}.${unknown.length ? `\n${unknownText}` : ""}`);

@@ -109,6 +109,9 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   const all = JSON.parse(textOf(await client.callTool({ name: "read_comments", arguments: { id: published.id, include_resolved: true } })));
   assert.equal(all.length, 3);
   assert.equal(all[2].body, "Made it red in v2");
+  // The viewer shows the note with the comments it answers.
+  const withNote = await (await fetch(`${base}/api/artifacts/${published.id}`)).json();
+  assert.deepEqual(withNote.comments[2].reply_to, feedback.map((c: { id: number }) => c.id));
 
   const read = textOf(await client.callTool({ name: "read_artifact", arguments: { id: published.id, version: 1 } }));
   assert.doesNotMatch(read, /open user comments/);
