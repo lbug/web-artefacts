@@ -11,6 +11,7 @@ import { MAX_HTML_BYTES } from "../src/config.ts";
 import { parseId, type Annotation } from "../src/store.ts";
 import { VERSION } from "../src/version.ts";
 import { askPage, checkQuestions, QuestionSchema } from "./ask.ts";
+import { pageKit } from "./kit.ts";
 import { checkResources } from "./resources.ts";
 
 export type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
@@ -18,6 +19,8 @@ export type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
 export const SERVER_INSTRUCTIONS = `web-artefacts publishes self-contained HTML pages to a local viewer, where the user looks at them in the browser and can leave comments.
 
 HTML: inline CSS/JS. External scripts, styles and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com or esm.sh; fonts from Google Fonts; your own images as data: URLs or inline SVG. fetch() to other hosts, form targets, cookies and localStorage are blocked. Use library versions you know exist rather than guessing; publish_artifact checks CDN URLs and warns about missing files and blocked hosts. Links to other pages open in a new tab after the user confirms.
+
+Page kit: for a consistent look with fewer tokens, start explanation and design-discussion pages from page_kit: a base page plus recipes (comparison cards, tabs, diagrams, charts, annotated code, decision matrix, walkthrough …). A walkthrough posts the current step as an answer, so the user's comment says which step it is about.
 
 Saving tokens: write the page to a local file, revise it with small edits and publish it with path. A new version then costs only your edit, not the whole page. Pass html only for one-off pages. Call read_artifact only when you have no local file (e.g. in another session), and pass save_to with an absolute path: the source then goes to that file instead of into your context, and you continue with path.
 
@@ -433,6 +436,23 @@ export function createMcpServer(opts: {
       );
       return text(res.items === undefined ? `Pushed "${res.key}".` : `Appended to "${res.key}" (${res.items} items).`);
     }),
+  );
+
+  server.registerTool(
+    "page_kit",
+    {
+      title: "Page kit",
+      description:
+        "Building blocks for good-looking pages with few tokens: Basecoat (the shadcn/ui look as plain CSS classes) plus Mermaid, Chart.js and highlight.js from allowed CDNs, pinned to versions that exist. Without recipes: a base page and the list of recipes (cards, tabs, diagram, chart, code, before-after, decision-matrix, timeline, walkthrough, live), one line each. With recipes: those HTML snippets, to paste into the base page and adapt.",
+      inputSchema: z.object({
+        recipes: z.array(z.string()).optional().describe('Names of recipes to return, e.g. ["cards", "diagram"]'),
+      }),
+      annotations: { ...LOCAL, readOnlyHint: true },
+    },
+    tool(async ({ recipes }) => {
+      const kit = pageKit(recipes);
+      return "error" in kit ? fail(kit.error) : text(kit.text);
+    }, "none"),
   );
 
   server.registerTool(
