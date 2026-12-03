@@ -152,7 +152,11 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
   const anchored = JSON.parse(textOf(await client.callTool({ name: "read_comments", arguments: { id: published.id } })));
   assert.deepEqual(anchored[0].anchor, { selector: "h1", text: "v2" });
 
-  const timeout = textOf(await client.callTool({ name: "wait_for_comments", arguments: { id: published.id, timeout_seconds: 1 } }));
+  // An open comment written before the call (e.g. while the agent applied the previous batch) returns at once.
+  const early = JSON.parse(textOf(await client.callTool({ name: "wait_for_comments", arguments: { id: published.id, timeout_seconds: 5 } })));
+  assert.deepEqual(early.map((c: { body: string }) => c.body), ["Smaller"]);
+  // With after_comment_id only newer comments count.
+  const timeout = textOf(await client.callTool({ name: "wait_for_comments", arguments: { id: published.id, after_comment_id: early[0].id, timeout_seconds: 1 } }));
   assert.match(timeout, /No new comment/);
 
   await client.close();

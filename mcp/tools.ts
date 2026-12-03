@@ -377,7 +377,7 @@ export function createMcpServer(opts: {
         "Waits until the user writes new comments in the viewer and returns them; after the first comment it waits until the user pauses for a few seconds, so comments written in a row arrive together. It also returns early when the page reports browser errors in the viewer. Only use it in the feedback loop, after you published a version and asked the user for feedback. On timeout, call it again or ask the user.",
       inputSchema: z.object({
         id: idParam,
-        after_comment_id: z.number().int().optional().describe("Only comments with a greater id. Default: only comments written from now on"),
+        after_comment_id: z.number().int().optional().describe("Only comments with a greater id. Default: the open user comments if there are any (returned at once, also those written before this call), else only comments written from now on"),
         timeout_seconds: z.number().int().min(1).max(600).optional().describe("Default 300. Once a comment arrived, the call may run up to 5 s longer to collect the user's next comments"),
       }),
       annotations: { ...LOCAL, readOnlyHint: true },
@@ -387,7 +387,11 @@ export function createMcpServer(opts: {
       const signal = ctx.mcpReq.signal;
       let after = after_comment_id;
       if (after === undefined) {
+        // Open user comments written before this call (e.g. while the agent
+        // applied the previous batch) are still unanswered: return them at once.
         const { comments } = await api<{ comments: Comment[] }>(fetchApi, `${base}?include_resolved=true`, { signal });
+        const open = comments.filter((c) => !c.resolved_at && c.source !== "agent");
+        if (open.length > 0) return text(formatComments(open));
         after = comments.at(-1)?.id ?? 0;
       }
       // Only errors reported from now on end the wait; known ones are in the notes.

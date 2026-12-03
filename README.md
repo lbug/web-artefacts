@@ -64,7 +64,7 @@ Every artifact page loads a small script from the raw origin first (`/_wa/frame.
 | `search_artifacts(query, all_projects?)` | Full-text search (BM25) over titles and visible page text, also inside longer words; the 10 best matches with a snippet |
 | `read_artifact(id, version?)` | HTML source of a version, plus the browser errors reported for it |
 | `read_comments(id, include_resolved?)` | Comments (default: open ones only), with the element each one points at |
-| `wait_for_comments(id, timeout_seconds?)` | Waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors |
+| `wait_for_comments(id, after_comment_id?, timeout_seconds?)` | Returns open comments right away, also ones written before the call. Otherwise waits until you comment in the viewer (default 300 s, max 600 s), then until you pause for 5 s, and returns all new comments. Returns early when the page reports browser errors |
 | `resolve_comments(id, comment_ids, note?)` | Mark as resolved, optionally with a reply shown in the viewer |
 
 ## Commands
