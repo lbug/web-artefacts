@@ -193,8 +193,15 @@ test("stdio MCP files artifacts under the agent's git repository and lists that 
   assert.deepEqual(empty.artifacts, []);
   assert.match(empty.note ?? "", /all_projects: true/);
 
-  await client.callTool({ name: "publish_artifact", arguments: { html: "<p>cart</p>", title: "Cart" } });
+  const cartText = textOf(await client.callTool({ name: "publish_artifact", arguments: { html: "<p>cart</p>", title: "Cart" } }));
+  // Open comments and errors of "Demo" belong to another project: no note here.
+  assert.doesNotMatch(cartText, /Note:/);
+  const cartId = parsePublished(cartText).id;
   assert.deepEqual((await list()).artifacts.map((a) => [a.title, a.project]), [["Cart", "shop"]]);
+  await fetch(`${base}/api/artifacts/${cartId}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "Cheaper" }) });
+  const noted = textOf(await client.callTool({ name: "read_artifact", arguments: { id: cartId } }));
+  assert.match(noted, /open user comments – "Cart" \(id \w+\): 1\./);
+  assert.doesNotMatch(noted, /Demo/);
   const all = await list({ all_projects: true });
   assert.equal(all.project, undefined);
   assert.ok(all.artifacts.some((a) => a.title === "Demo" && a.project === basename(dataDir)));
@@ -236,6 +243,17 @@ test("HTTP MCP endpoint (2026-07-28 client)", async (t) => {
   const rel = (await client.callTool({ name: "publish_artifact", arguments: { path: "relativ.html" } })) as TextResult;
   assert.equal(rel.isError, true);
   assert.match(rel.content[0].text, /absolute/);
+
+  // Without a project, notes cover artifacts updated or commented on in the last 24 hours.
+  const demo = (await (await fetch(`${base}/api/artifacts`)).json()).find((a: { title: string }) => a.title === "Demo");
+  const hinted = () => client.callTool({ name: "read_comments", arguments: { id: res.id } }).then(textOf);
+  assert.match(await hinted(), new RegExp(`"Demo" \\(id ${demo.id}\\)`));
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(dataDir, "artifacts.db"));
+  db.prepare("UPDATE artifacts SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(demo.id);
+  db.prepare("UPDATE comments SET created_at = '2020-01-01T00:00:00.000Z' WHERE artifact_id = ?").run(demo.id);
+  db.close();
+  assert.doesNotMatch(await hinted(), /"Demo"/);
   await client.close();
 });
 

@@ -28,6 +28,8 @@ export interface ArtifactRow {
   /** Cockpit session the latest version was published from; null outside cockpit. */
   latest_session: string | null;
   open_comments: number;
+  /** When the user last commented; null without user comments. */
+  last_comment_at: string | null;
   /** Distinct browser errors the viewer reported for the latest version. */
   latest_errors: number;
 }
@@ -141,6 +143,7 @@ const ARTIFACT_SELECT = `
          (SELECT agent FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_agent,
          (SELECT session FROM versions v WHERE v.artifact_id = a.id ORDER BY version DESC LIMIT 1) AS latest_session,
          (SELECT COUNT(*) FROM comments c WHERE c.artifact_id = a.id AND c.resolved_at IS NULL) AS open_comments,
+         (SELECT MAX(created_at) FROM comments c WHERE c.artifact_id = a.id AND c.source = 'user') AS last_comment_at,
          (SELECT COUNT(*) FROM errors e WHERE e.artifact_id = a.id
             AND e.version = (SELECT MAX(version) FROM versions v WHERE v.artifact_id = a.id)) AS latest_errors
   FROM artifacts a`;

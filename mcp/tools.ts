@@ -44,6 +44,9 @@ const MAX_READ_CHARS = 200_000;
 /** list_artifacts returns at most this many artifacts, to protect the agent's context. */
 const MAX_LIST = 100;
 
+/** Without a project, notes only cover artifacts updated or commented on within this many hours. */
+const HINT_WINDOW_HOURS = 24;
+
 /** search_artifacts returns at most this many hits. */
 const MAX_HITS = 10;
 
@@ -104,6 +107,7 @@ interface ArtifactSummary {
   updated_at: string;
   latest_agent: string | null;
   open_comments: number;
+  last_comment_at: string | null;
   latest_errors: number;
   url: string;
 }
@@ -178,10 +182,13 @@ export function createMcpServer(opts: {
 
   // Tools cannot push to the agent, so every tool response carries a note
   // about open user comments and browser errors. `skip` excludes the artifact
-  // whose comments and errors the tool has just returned.
+  // whose comments and errors the tool has just returned. The note covers the
+  // agent's project; without one (HTTP), the artifacts active in the last day.
   async function openCommentsHint(skip?: string): Promise<string> {
     try {
-      const list = (await api<ArtifactSummary[]>(fetchApi, "/api/artifacts")).filter((a) => a.id !== skip);
+      const since = new Date(Date.now() - HINT_WINDOW_HOURS * 3600_000).toISOString();
+      const all = await api<ArtifactSummary[]>(fetchApi, `/api/artifacts${opts.project ? `?project=${encodeURIComponent(opts.project)}` : ""}`);
+      const list = all.filter((a) => a.id !== skip && (opts.project || a.updated_at >= since || (a.last_comment_at ?? "") >= since));
       const items = (artifacts: ArtifactSummary[], label: (a: ArtifactSummary) => string) => {
         const shown = artifacts.slice(0, 5).map(label);
         if (artifacts.length > 5) shown.push(`and ${artifacts.length - 5} more`);
