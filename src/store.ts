@@ -68,7 +68,16 @@ export interface CommentRow {
   anchor: Anchor | null;
   /** Ids of the comments an agent's note answers; null for other comments. */
   reply_to: number[] | null;
+  /** Typed answers sent with the comment, keyed by question; null without answers. */
+  answers: Answers | null;
 }
+
+/** An answer from a page (web-artefacts:answer): any JSON value, plus optional text for the viewer. */
+export interface Answer {
+  value: unknown;
+  label?: string;
+}
+export type Answers = Record<string, Answer>;
 
 export interface ErrorRow {
   id: number;
@@ -129,11 +138,14 @@ export function htmlText(html: string): string {
     .slice(0, MAX_INDEXED_CHARS);
 }
 
-const COMMENT_COLUMNS = "id, version, author, source, body, created_at, resolved_at, anchor, reply_to";
-const parseComment = (row: Omit<CommentRow, "anchor" | "reply_to"> & { anchor: string | null; reply_to: string | null }): CommentRow => ({
+const COMMENT_COLUMNS = "id, version, author, source, body, created_at, resolved_at, anchor, reply_to, answers";
+const parseComment = (
+  row: Omit<CommentRow, "anchor" | "reply_to" | "answers"> & { anchor: string | null; reply_to: string | null; answers: string | null },
+): CommentRow => ({
   ...row,
   anchor: row.anchor ? JSON.parse(row.anchor) : null,
   reply_to: row.reply_to ? JSON.parse(row.reply_to) : null,
+  answers: row.answers ? JSON.parse(row.answers) : null,
 });
 
 export class NotFound extends Error {}
@@ -378,15 +390,17 @@ export class Store {
       resolved?: boolean;
       anchor?: Anchor | null;
       replyTo?: number[] | null;
+      answers?: Answers | null;
     },
   ): Promise<CommentRow> {
     await this.get(id);
     const now = new Date().toISOString();
     const row = await this.sql.first<Parameters<typeof parseComment>[0]>(
-      `INSERT INTO comments (artifact_id, version, author, source, body, created_at, resolved_at, anchor, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO comments (artifact_id, version, author, source, body, created_at, resolved_at, anchor, reply_to, answers) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING ${COMMENT_COLUMNS}`,
       id, input.version, input.author, input.source, input.body, now, input.resolved ? now : null,
       input.anchor ? JSON.stringify(input.anchor) : null, input.replyTo?.length ? JSON.stringify(input.replyTo) : null,
+      input.answers && Object.keys(input.answers).length ? JSON.stringify(input.answers) : null,
     );
     return parseComment(row!);
   }

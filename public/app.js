@@ -1,3 +1,4 @@
+import { answerFromMessage, answerText, MAX_ANSWERS } from "./answers.js";
 import { diffLines, hunks } from "./diff.js";
 
 const root = document.getElementById("app");
@@ -352,7 +353,7 @@ async function renderViewer(id) {
   const nameInput = h("input", { value: store.get("author", "User"), "aria-label": "Your name", onchange: () => store.set("author", nameInput.value.trim() || "User") });
   const forVersion = h("span");
   const agentStatus = h("div", { class: "agent-status" });
-  const choicesEl = h("div", { class: "choices", "aria-label": "Choices from the page", hidden: true });
+  const choicesEl = h("div", { class: "choices", "aria-label": "Answers from the page", hidden: true });
   const addBtn = h("button", { class: "btn", title: "Add to your feedback without sending it yet", onclick: addDraft }, "Add");
   const sendBtn = h("button", { class: "btn primary", onclick: sendFeedback }, "Send");
   // Sits on the preview, where the user wants to point.
@@ -454,14 +455,13 @@ async function renderViewer(id) {
     reportPresence(true);
   });
 
-  // Takes the composer's content (choices and free text, as one comment) as a draft and clears the composer.
+  // Takes the composer's content (answers and free text, as one comment) as a draft and clears the composer.
   function takeComposer() {
     const text = textarea.value.trim();
-    if (!text && choices.size === 0) return null;
-    const body = [[...choices.values()].map((c) => `- ${c}`).join("\n"), text].filter(Boolean).join("\n\n");
-    const draft = { body, anchor, version: current() };
+    if (!text && answers.size === 0) return null;
+    const draft = { body: text, answers: answers.size ? Object.fromEntries(answers) : null, anchor, version: current() };
     textarea.value = "";
-    choices.clear();
+    answers.clear();
     anchor = null;
     renderChoices();
     return draft;
@@ -482,6 +482,7 @@ async function renderViewer(id) {
     const [draft] = drafts.splice(i, 1);
     saveDrafts();
     textarea.value = draft.body;
+    for (const [key, answer] of Object.entries(draft.answers ?? {})) answers.set(key, answer);
     anchor = draft.anchor;
     renderChoices();
     renderComments();
@@ -494,24 +495,27 @@ async function renderViewer(id) {
     renderComments();
   }
 
+  // Resolves true once everything is sent, false when there was nothing to send or it failed.
   async function sendFeedback() {
     const pending = takeComposer();
     if (pending) drafts.push(pending);
-    if (drafts.length === 0) return;
+    if (drafts.length === 0) return false;
     saveDrafts();
     sendBtn.disabled = addBtn.disabled = true;
     try {
       // One by one, so a failure keeps exactly the drafts that were not sent.
       while (drafts.length > 0) {
-        const { body, anchor, version } = drafts[0];
-        await api(`/api/artifacts/${id}/comments`, { method: "POST", body: JSON.stringify({ body, anchor, version, author: nameInput.value.trim() || "User" }) });
+        const { body, answers, anchor, version } = drafts[0];
+        await api(`/api/artifacts/${id}/comments`, { method: "POST", body: JSON.stringify({ body, answers, anchor, version, author: nameInput.value.trim() || "User" }) });
         drafts.shift();
         saveDrafts();
       }
       await loadMeta();
+      return true;
     } catch (e) {
       toast(`Sending failed: ${e.message}`);
       renderComments();
+      return false;
     } finally {
       sendBtn.disabled = addBtn.disabled = false;
       textarea.focus();
@@ -542,6 +546,7 @@ async function renderViewer(id) {
     const atBottom = commentsList.scrollHeight - commentsList.scrollTop - commentsList.clientHeight < 40;
     const versionButton = (version) => h("button", { class: "ver", title: "View this version", onclick: () => { state.version = version === state.meta.latest_version ? null : version; update(); } }, `v${version}`);
     const anchorButton = (c) => c.anchor && h("button", { class: "anchor", title: `Show in the page: ${c.anchor.selector}`, onclick: () => showAnchor(c) }, `⌖ ${anchorLabel(c.anchor)}`);
+    const answerList = (c) => c.answers && h("ul", { class: "answers" }, Object.entries(c.answers).map(([key, a]) => h("li", { title: key }, answerText(key, a))));
     commentsList.replaceChildren(
       ...shown.map((c) => h("div", { class: `comment${c.source === "agent" ? " agent" : ""}${c.resolved_at && c !== latestReply ? " resolved" : ""}` },
         h("div", { class: "head" },
@@ -551,7 +556,8 @@ async function renderViewer(id) {
           h("span", { title: fullDate(c.created_at) }, ago(c.created_at)),
           c.source !== "agent" && h("button", { class: "btn ghost sm act", onclick: () => setResolved(c.id, !c.resolved_at) }, c.resolved_at ? "Reopen" : "✓ Resolve")),
         anchorButton(c),
-        h("div", { class: "text" }, c.body))),
+        answerList(c),
+        c.body && h("div", { class: "text" }, c.body))),
       ...drafts.map((d, i) => h("div", { class: "comment draft" },
         h("div", { class: "head" },
           h("span", { class: "who", title: "Not sent yet – the agent doesn't see it" }, "Draft"),
@@ -559,7 +565,8 @@ async function renderViewer(id) {
           h("button", { class: "btn ghost sm act", onclick: () => editDraft(i) }, "Edit"),
           h("button", { class: "btn ghost sm", "aria-label": "Remove draft", title: "Remove", onclick: () => removeDraft(i) }, "×")),
         anchorButton(d),
-        h("div", { class: "text" }, d.body))));
+        answerList(d),
+        d.body && h("div", { class: "text" }, d.body))));
     if (atBottom) commentsList.scrollTop = commentsList.scrollHeight;
   }
 
@@ -580,22 +587,22 @@ async function renderViewer(id) {
   };
   showListening(false);
 
-  // An artifact can report choices, e.g. from a "Choose this draft" button:
-  // parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*").
+  // An artifact can report answers, e.g. from a "Choose this draft" button
+  // (web-artefacts:answer or the older web-artefacts:choice, see answers.js).
   // They collect as chips next to the composer and go out with the next
-  // comment, so sending stays the user's decision. A choice with the same key
-  // replaces the earlier answer to that question; without a key, choices add up.
-  const choices = new Map(); // key -> text, in the order they were first made
+  // comment, so sending stays the user's decision. An answer with the same key
+  // replaces the earlier answer to that question.
+  const answers = new Map(); // key -> { value, label? }, in the order they were first given
   // The element the next comment points at: { selector, text } from the frame script.
   let anchor = null;
   const anchorLabel = (a) => (a.text ? `“${a.text.length > 40 ? `${a.text.slice(0, 40)}…` : a.text}”` : a.selector.split(" > ").pop());
   const chip = (label, attrs, onRemove) => h("span", { class: "chip", ...attrs }, label,
     h("button", { title: "Remove", "aria-label": `Remove "${label}"`, onclick: onRemove }, "×"));
   function renderChoices() {
-    choicesEl.hidden = choices.size === 0 && !anchor;
+    choicesEl.hidden = answers.size === 0 && !anchor;
     choicesEl.replaceChildren(
       ...(anchor ? [chip(`⌖ ${anchorLabel(anchor)}`, { class: "chip anchor", title: anchor.selector }, () => { anchor = null; renderChoices(); })] : []),
-      ...[...choices].map(([key, text]) => chip(text, {}, () => { choices.delete(key); renderChoices(); })));
+      ...[...answers].map(([key, a]) => chip(answerText(key, a), { title: key }, () => { answers.delete(key); renderChoices(); })));
   }
   function openPanel() {
     if (state.panelOpen) return;
@@ -712,14 +719,26 @@ async function renderViewer(id) {
     const frame = frameEl();
     if (!frame || e.source !== frame.contentWindow) return;
     switch (data.type) {
-      case "web-artefacts:choice": {
-        if (typeof data.text !== "string" || !data.text.trim()) return;
-        const choice = data.text.trim().slice(0, 2000);
-        const mapKey = typeof data.key === "string" && data.key ? `key:${data.key}` : `text:${choice}`;
-        if (!choices.has(mapKey) && choices.size >= 50) return;
-        choices.set(mapKey, choice);
+      case "web-artefacts:choice":
+      case "web-artefacts:answer": {
+        const answer = answerFromMessage(data);
+        if (!answer) return;
+        const { key, ...rest } = answer;
+        if (rest.value === null) answers.delete(key);
+        else if (answers.has(key) || answers.size < MAX_ANSWERS) answers.set(key, rest);
+        else return;
         renderChoices();
         openPanel();
+        break;
+      }
+      // A "Send" button in the page (e.g. ask_user's "Send answers"): the
+      // normal send, with the composer and all drafts. Only right after a
+      // click or key press, which also activates the viewer, so a page cannot
+      // send on its own. The page learns whether it worked.
+      case "web-artefacts:send": {
+        if (navigator.userActivation && !navigator.userActivation.isActive) return;
+        const source = e.source;
+        sendFeedback().then((ok) => source.postMessage({ type: "web-artefacts:sent", ok }, "*"));
         break;
       }
       case "web-artefacts:anchor": {

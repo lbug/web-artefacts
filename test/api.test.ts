@@ -368,6 +368,39 @@ test("comments keep the element the user pointed at", async () => {
   assert.deepEqual(comments.map((x: { anchor: unknown }) => x.anchor), [anchor, null]);
 });
 
+test("comments carry typed answers keyed by question, also without text", async () => {
+  const { call } = setup();
+  const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T" } })).json();
+  const post = (json: unknown) => call(`/api/artifacts/${a.id}/comments`, { method: "POST", json });
+  const answers = {
+    layout: { value: "b", label: "Layout: Draft B" },
+    order: { value: ["speed", "price"] },
+    budget: { value: 40 },
+    review: { value: { intro: { decision: "approve" }, outro: { decision: "reject", comment: "Too long" } } },
+  };
+  const c = await (await post({ answers })).json();
+  assert.equal(c.body, "");
+  assert.deepEqual(c.answers, answers);
+  const withText = await (await post({ body: "Und dunkler", answers: { layout: { value: "a", label: "  " } } })).json();
+  assert.deepEqual(withText.answers, { layout: { value: "a" } });
+  assert.equal((await (await post({ body: "Nur Text" })).json()).answers, null);
+  const { comments } = await (await call(`/api/artifacts/${a.id}/comments`)).json();
+  assert.deepEqual(comments.map((x: { answers: unknown }) => x.answers), [answers, { layout: { value: "a" } }, null]);
+
+  // Neither text nor answers, or malformed and oversized answers, are rejected.
+  for (const json of [
+    { answers: {} },
+    { body: "x", answers: [1] },
+    { body: "x", answers: { a: "b" } },
+    { body: "x", answers: { a: { label: "no value" } } },
+    { body: "x", answers: { a: { value: null } } },
+    { body: "x", answers: { a: { value: 1, label: 2 } } },
+    { body: "x", answers: { a: { value: "x".repeat(20_000) } } },
+    { body: "x", answers: { ["k".repeat(101)]: { value: 1 } } },
+    { body: "x", answers: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`q${i}`, { value: i }])) },
+  ]) assert.equal((await post(json)).status, 400, JSON.stringify(json).slice(0, 80));
+});
+
 test("browser errors are deduplicated, capped and counted for the latest version", async () => {
   const { call } = setup();
   const a = await (await call("/api/artifacts", { method: "POST", json: { html: "x", title: "T" } })).json();
@@ -554,7 +587,7 @@ test("migrations are versioned and idempotent", async () => {
   const { cfg } = setup();
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(cfg.dataDir, "artifacts.db"));
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 8);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
   db.close();
   openSql(cfg.dataDir); // reopening must not fail or re-run migrations
 });

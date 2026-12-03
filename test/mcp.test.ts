@@ -42,7 +42,7 @@ test("stdio MCP: autostart, publish, revise, comment loop", async (t) => {
 
   assert.equal(client.getNegotiatedProtocolVersion(), "2026-07-28");
   const listed = (await client.listTools()).tools;
-  assert.deepEqual(listed.map((t) => t.name).sort(), ["list_artifacts", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
+  assert.deepEqual(listed.map((t) => t.name).sort(), ["ask_user", "list_artifacts", "publish_artifact", "push_data", "read_artifact", "read_comments", "resolve_comments", "search_artifacts", "wait_for_comments"]);
   for (const t of listed) assert.equal(t.annotations?.openWorldHint, false, t.name);
   assert.equal(listed.find((t) => t.name === "read_comments")!.annotations?.readOnlyHint, true);
   assert.ok(listed.find((t) => t.name === "publish_artifact")!.outputSchema);
@@ -359,6 +359,57 @@ test("wait_for_comments says on timeout whether the page is open and holds draft
   const messages: string[] = [];
   await client.callTool({ name: "wait_for_comments", arguments: { id, timeout_seconds: 2 } }, { onprogress: (p) => messages.push(p.message ?? "") });
   assert.match(messages[0], /^Waiting for comments in the viewer \(\d+\/2 s\) – open in 1 viewer \(v1, in a background tab\) with no unsent drafts$/);
+  await client.close();
+});
+
+test("ask_user publishes a question page; wait_for_comments and read_comments return the answers as JSON", async (t) => {
+  const client = new Client({ name: "http-agent", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+  const questions = [
+    { type: "choice", id: "layout", label: "Which layout?", required: true, options: [{ label: "Draft A", value: "a", html: "<h1>A</h1>" }, { label: "Draft B", value: "b" }] },
+    { type: "rank", id: "prio", label: "Priorities", options: [{ label: "Speed" }, { label: "Price" }] },
+    { type: "scale", id: "budget", label: "Budget", min: 0, max: 100, step: 10 },
+  ];
+  const asked = await client.callTool({ name: "ask_user", arguments: { title: "Landing page", questions, intro_html: "<p>Two drafts</p>" } });
+  const { id, version, url, next_step } = asked.structuredContent as { id: string; version: number; url: string; next_step: string };
+  assert.equal(version, 1);
+  assert.match(textOf(asked), new RegExp(`^Published: "Landing page" v1\\nURL: ${url}`));
+  assert.match(next_step, new RegExp(`call wait_for_comments with id "${id}"`));
+  const html = await (await fetch(`${base}/api/artifacts/${id}/latest`)).text();
+  assert.match(html, /<h1>Landing page<\/h1>\n<div class="intro"><p>Two drafts<\/p><\/div>/);
+  assert.match(html, /name="q-layout" value="b"/);
+
+  // The user answers in the page and adds a comment; the viewer sends both at once.
+  const waiting = client.callTool({ name: "wait_for_comments", arguments: { id, timeout_seconds: 10 } });
+  await new Promise((r) => setTimeout(r, 300));
+  const answers = {
+    layout: { value: "b", label: "Which layout? Draft B" },
+    prio: { value: ["Price", "Speed"], label: "Priorities: 1. Price  2. Speed" },
+    budget: { value: 40 },
+  };
+  await fetch(`${base}/api/artifacts/${id}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ body: "B, but darker", answers }) });
+  // Without a project (HTTP), the result may end with notes about other artifacts.
+  const comments = (result: unknown) => JSON.parse(textOf(result).split("\n\n---\n")[0]);
+  const [comment] = comments(await waiting);
+  assert.equal(comment.body, "B, but darker");
+  assert.deepEqual(comment.answers, { layout: "b", prio: ["Price", "Speed"], budget: 40 });
+  const [read] = comments(await client.callTool({ name: "read_comments", arguments: { id } }));
+  assert.deepEqual(read.answers, comment.answers);
+
+  // A choice from a custom page arrives the same way, as its text.
+  await fetch(`${base}/api/artifacts/${id}/comments`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ answers: { draft: { value: "Draft B", label: "Draft B" } } }) });
+  const [, choice] = comments(await client.callTool({ name: "read_comments", arguments: { id } }));
+  assert.deepEqual(choice.answers, { draft: "Draft B" });
+
+  // With id, a new version of the same page; invalid questions are reported.
+  const again = await client.callTool({ name: "ask_user", arguments: { id: url, title: "Landing page", questions: questions.slice(1) } });
+  assert.equal((again.structuredContent as { version: number }).version, 2);
+  const twice = (await client.callTool({ name: "ask_user", arguments: { title: "Twice", questions: [questions[1], questions[1]] } })) as TextResult;
+  assert.equal(twice.isError, true);
+  assert.match(twice.content[0].text, /"prio" is used twice/);
+  const badType = (await client.callTool({ name: "ask_user", arguments: { title: "Bad", questions: [{ type: "dropdown", id: "x", label: "X" }] } })) as TextResult;
+  assert.equal(badType.isError, true);
   await client.close();
 });
 

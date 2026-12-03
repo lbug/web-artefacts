@@ -10,6 +10,7 @@ import { z } from "zod";
 import { MAX_HTML_BYTES } from "../src/config.ts";
 import { parseId } from "../src/store.ts";
 import { VERSION } from "../src/version.ts";
+import { askPage, checkQuestions, QuestionSchema } from "./ask.ts";
 import { checkResources } from "./resources.ts";
 
 export type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
@@ -29,7 +30,7 @@ Comments can carry an anchor { selector, text }: the element the user pointed at
 
 While the viewer shows a page, it reports JavaScript errors, failed loads and requests blocked by the CSP. They end wait_for_comments, show up in notes and in read_artifact. Fix them in a new version; the user may not notice them.
 
-Letting the user answer with clicks: when you ask for choices or values (pick a draft, tune a color), give the page buttons or inputs that call parent.postMessage({ type: "web-artefacts:choice", key: "draft", text: "Draft B" }, "*"). Choices collect next to the comment box in the viewer and go out together with the user's next comment, as "- <text>" lines. Give each question its own key: a new choice with the same key replaces the earlier answer, so the user can change their mind and still answer several questions in one message. Make each text self-explanatory, since it is all you receive.
+Asking for decisions or values (pick one of several drafts, rank options, set a number, approve or reject items): use ask_user, then wait_for_comments; comments carry the answers as JSON keyed by question id. Custom pages can send answers too: parent.postMessage({ type: "web-artefacts:answer", key: "draft", value: "b", label: "Draft B" }, "*") – value is any JSON value, a new answer with the same key replaces the earlier one, and answers go out with the user's next comment.
 
 Live data: for pages that change while you work (progress of a running job, test results coming in, a graph filling up), publish the page once, then send updates with push_data instead of republishing. Open viewers update at once; the latest value per key is stored, so a reload shows it too. The page reads it with:
   <ul id="log"></ul>
@@ -98,6 +99,7 @@ interface Comment {
   resolved_at: string | null;
   anchor: { selector: string; text: string } | null;
   reply_to: number[] | null;
+  answers: Record<string, { value: unknown; label?: string }> | null;
 }
 
 interface BrowserError {
@@ -249,6 +251,31 @@ export function createMcpServer(opts: {
     }
   }
 
+  /** Publishes a page and returns the result of publish_artifact and ask_user, with `nextStep` for a new version. */
+  async function publish(
+    content: string,
+    title: string | undefined,
+    id: string | undefined,
+    ctx: ServerContext,
+    nextStep: (res: { id: string; version: number }) => string,
+  ): Promise<ToolResult> {
+    // Runs while the version is saved, so it adds little or no latency.
+    const checking = checkResources(content);
+    const res = await api<z.infer<typeof PublishedSchema> & { unchanged?: boolean }>(
+      fetchApi,
+      id ? `/api/artifacts/${encodeURIComponent(id)}/versions` : "/api/artifacts",
+      { method: "POST", body: JSON.stringify({ html: content, title, agent: agentName(ctx), project: opts.project, session: opts.session }) },
+    );
+    const warnings = await checking;
+    const next_step = res.unchanged
+      ? `Unchanged: the HTML and title are identical to v${res.version}, so no new version was created. Change the content before publishing again with id "${res.id}".`
+      : nextStep(res);
+    const published = { id: res.id, version: res.version, title: res.title, url: res.url, next_step, ...(warnings.length ? { warnings } : {}) };
+    const heading = res.unchanged ? "Unchanged" : "Published";
+    const warningText = warnings.length ? `\n\nWarnings:\n${warnings.map((w) => `- ${w}`).join("\n")}` : "";
+    return text(`${heading}: "${res.title}" v${res.version}\nURL: ${res.url}\nid: ${res.id}\n\n${next_step}${warningText}`, published);
+  }
+
   function tool<A>(
     fn: (args: A, ctx: ServerContext) => Promise<ToolResult>,
     hint: "all" | "except-self" | "none" = "all",
@@ -295,21 +322,30 @@ export function createMcpServer(opts: {
         content = await readHtmlFile(isAbsolute(path) ? path : resolve(opts.cwd!, path));
       }
       if (!id && !title?.trim()) return fail("A new artifact needs a title (2–5 words).");
-      // Runs while the version is saved, so it adds little or no latency.
-      const checking = checkResources(content);
-      const res = await api<z.infer<typeof PublishedSchema> & { unchanged?: boolean }>(
-        fetchApi,
-        id ? `/api/artifacts/${encodeURIComponent(id)}/versions` : "/api/artifacts",
-        { method: "POST", body: JSON.stringify({ html: content, title, agent: agentName(ctx), project: opts.project, session: opts.session }) },
-      );
-      const warnings = await checking;
-      const next_step = res.unchanged
-        ? `Unchanged: the HTML and title are identical to v${res.version}, so no new version was created. Change the content before publishing again with id "${res.id}".`
-        : `Give the user this URL in your reply (also for new versions). For revisions call publish_artifact with id "${res.id}".`;
-      const published = { id: res.id, version: res.version, title: res.title, url: res.url, next_step, ...(warnings.length ? { warnings } : {}) };
-      const heading = res.unchanged ? "Unchanged" : "Published";
-      const warningText = warnings.length ? `\n\nWarnings:\n${warnings.map((w) => `- ${w}`).join("\n")}` : "";
-      return text(`${heading}: "${res.title}" v${res.version}\nURL: ${res.url}\nid: ${res.id}\n\n${next_step}${warningText}`, published);
+      return publish(content, title, id, ctx, (res) => `Give the user this URL in your reply (also for new versions). For revisions call publish_artifact with id "${res.id}".`);
+    }),
+  );
+
+  server.registerTool(
+    "ask_user",
+    {
+      title: "Ask the user",
+      description:
+        "Publishes a page of structured questions and returns its URL; the user answers in the viewer and you receive the answers as JSON keyed by question id through wait_for_comments. Use it when you need a decision or values: pick one of several drafts (choice, with an HTML preview per option shown side by side), order options (rank), set a number (scale), short or long text (text), approve or reject each of several items (review). With id, publishes a new version of an existing artifact.",
+      inputSchema: z.object({
+        title: z.string().min(1).describe("Heading of the page and title of the artifact, 2–5 words"),
+        questions: z.array(QuestionSchema).min(1).max(30),
+        intro_html: z.string().optional().describe("HTML above the questions: context the user needs to answer"),
+        id: z.string().optional().describe("Id of an existing artifact (or its URL) to publish the questions as its new version"),
+      }),
+      outputSchema: PublishedSchema,
+      annotations: { ...LOCAL, readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    },
+    tool(async ({ title, questions, intro_html, id }, ctx) => {
+      const problem = checkQuestions(questions);
+      if (problem) return fail(problem);
+      return publish(askPage({ title, questions, intro_html }), title, id, ctx, (res) =>
+        `Give the user this URL in your reply, then call wait_for_comments with id "${res.id}". The answers arrive as "answers" (JSON keyed by question id) on the user's comment, with any text they wrote.`);
     }),
   );
 
@@ -429,10 +465,12 @@ export function createMcpServer(opts: {
     }),
   );
 
+  // Answers (from ask_user or web-artefacts:answer) as { <question id>: <value> }; their labels are for the viewer.
   const formatComments = (comments: Comment[]) =>
     JSON.stringify(
-      comments.map(({ id, version, author, body, created_at, resolved_at, anchor }) => ({
+      comments.map(({ id, version, author, body, created_at, resolved_at, anchor, answers }) => ({
         id, version, author, body, created_at, ...(resolved_at ? { resolved_at } : {}), ...(anchor ? { anchor } : {}),
+        ...(answers ? { answers: Object.fromEntries(Object.entries(answers).map(([key, a]) => [key, a.value])) } : {}),
       })),
       null,
       2,
